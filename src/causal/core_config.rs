@@ -165,6 +165,7 @@ impl Config {
                 .map_or(super::connected_config::SliceMode::Full, |o| o.slice_mode),
             visit_norm: self.connected.is_none_or(|o| o.visit_norm),
             rope: self.connected.is_some_and(|o| o.rope),
+            prefix_landmark: self.connected.is_some_and(|o| o.prefix_landmark),
             ..Knobs::core(self.rate, self.seed)
         }
     }

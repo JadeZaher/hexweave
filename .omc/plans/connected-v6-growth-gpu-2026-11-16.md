@@ -258,6 +258,36 @@ at a tenth of the bias rate). One leg, 192,730 positions, 2.25 training hours. O
 - Checkpoints and tile files deleted; logs and scores kept under
   `work/inference/gate-pilot-20261123/`.
 
+### Cumulative ratchet pilots (2026-11-23 to 2026-11-24): `prefix_conv + rope` reaches 2.317 bpb and breaks the 4.2 first-letter wall
+
+Four sequential 2-hour pilots at 19 tiles (all resident, seed 7, 32 eval spans = 4,096 bytes,
+compared at matched anchors against Arm B and the previous ratchet champion):
+
+| Pilot | Config delta | Anchors (2h) | Pos/s | Last-4 eval mean | Final / Best eval | `word_byte_1` | Verdict |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| Arm B | baseline | 179,015 | ~28.0 | 2.8450 | 2.7463 | 4.24 *(6h)* | Baseline |
+| `v6.4` | `+ balance {horizon 1024, route 0.5, rate 0.5, memory true}` | 160,534 | 24.78 | 3.0130 | 2.9151 | — | **Drop** (`+0.014` vs. Arm B; 18/19 tiles active) |
+| `v6.5` | `+ prefix_conv` (3-lag depthwise causal conv, 384 params) | 197,837 | 30.96 | 2.4128 | 2.3473 | 4.239 | **Keep** (`-0.432` vs. Arm B) |
+| `v6.6` | `+ prefix_conv + rope` (factored rotary attention, pure-content rows) | 169,015 | 26.13 | **2.3977** | **2.3165** | **3.875** | **Keep / Champion** (`-0.088` @ 169k vs. `v6.5`; `-0.364` 1st-letter) |
+| `v6.7` | `+ prefix_conv_wide` (8 dilated lags `[1,2,3,4,6,8,12,16]`) `+ rope` | 179,592 | 28.13 | 2.4102 | 2.3266 | — | **Drop** (`+0.013` vs. `v6.6`) |
+
+- **`v6.4` (visit balance):** Reduced starved tiles (`<1%` visits) from 9 of 19 to 1 of 19 (min
+  share 0.90%), yet held-out stayed level with Arm B (`3.013` vs. `2.999` matched). Proves the
+  19-tile bottleneck was receptive field, not unused tile capacity.
+- **`v6.5` (`prefix_conv`, commit `199ebf6`):** Exact-gradient 3-lag depthwise causal conv over
+  preceding byte embeddings cut held-out by `-0.432` bpb in 2h (`2.4128` vs. `2.8450`), beating
+  Arm B's 6-hour run (`2.539`) and the 7-tile 24-hour run (`2.563`) in 2 hours. Reach remained
+  flat past 4 bytes (`word_byte_1` 4.239).
+- **`v6.6` (`prefix_conv + rope`, commit `b126edb`):** Factored rotary attention (`OnceLock`
+  sin/cos table) omitting absolute sinusoidal positions from rows cut held-out by another
+  `-0.088` bpb at 169k anchors (`2.3977` last-4 mean, `2.3165` final) and dropped `word_byte_1`
+  from `4.239` to **`3.875`** (`-0.364` bpb), monotonically improving out to 512 bytes.
+  Inference check (`a000000169015`, 3.73s, 4.52 MB peak tile view, 100% valid UTF-8, read-only):
+  real words, capitalization, punctuation and names (`Lily`, `boy`, `mom`, `big books`, `doll`).
+- **`v6.7` (`prefix_conv_wide + rope`, commit `1e5b1f9`):** Linear 8-lag dilation stayed level
+  with `v6.6` (`2.4102` vs. `2.3977`). Next ratchet layer: word-boundary landmark prefix
+  compression (`prefix_landmark`) on top of `v6.6`.
+
 ## Phase 2: dynamic tile count by cloning
 
 **Question:** can the model add capacity where it is needed without a relearning dip?

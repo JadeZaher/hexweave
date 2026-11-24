@@ -25,6 +25,8 @@ pub(super) struct Prefix {
     pub gated_states: Option<Vec<f32>>,
     /// Depthwise causal conv weights (`LAGS * width`) used to build this prefix, if enabled.
     pub conv_weights: Option<Vec<f32>>,
+    /// Byte spans `(start, end)` for each row when word-boundary landmark pooling is active.
+    pub landmark_spans: Option<Vec<(usize, usize)>>,
 }
 
 pub(super) struct Readout {
@@ -149,6 +151,7 @@ impl Shared {
             shared_version: self.version,
             gated_states: None,
             conv_weights: None,
+            landmark_spans: None,
         })
     }
 
@@ -231,8 +234,12 @@ impl Shared {
             (1..=self.geometry.context).contains(&prefix.bytes.len()),
             "invalid prefix state length"
         );
-        norm::vector(&prefix.memory, prefix.bytes.len() * d)?;
-        norm::vector(&prefix.inverse, prefix.bytes.len())?;
+        let rows = prefix
+            .landmark_spans
+            .as_ref()
+            .map_or(prefix.bytes.len(), Vec::len);
+        norm::vector(&prefix.memory, rows * d)?;
+        norm::vector(&prefix.inverse, rows)?;
         norm::vector(prefix_adjoint, prefix.memory.len())?;
         norm::vector(gradient, self.embedding.len())?;
         let mut conv_grad = match &prefix.conv_weights {
@@ -243,26 +250,27 @@ impl Shared {
             }
             None => None,
         };
-        for (i, &byte) in prefix.bytes.iter().enumerate() {
-            let row = norm::backward(
-                &prefix.memory[i * d..(i + 1) * d],
-                prefix.inverse[i],
-                &prefix_adjoint[i * d..(i + 1) * d],
+        let spans = prefix.landmark_spans.as_deref();
+        for r in 0..rows {
+            let (start, end) = spans.map_or((r, r + 1), |s| s[r]);
+            let mut row = norm::backward(
+                &prefix.memory[r * d..(r + 1) * d],
+                prefix.inverse[r],
+                &prefix_adjoint[r * d..(r + 1) * d],
             )?;
-            for (j, &value) in row.iter().enumerate() {
-                gradient[j * VOCAB + usize::from(byte)] += value;
+            if end - start > 1 {
+                let inv_len = ((end - start) as f32).recip();
+                row.iter_mut().for_each(|v| *v *= inv_len);
             }
-            if let (Some(weights), Some(cgrad)) = (&prefix.conv_weights, conv_grad.as_mut()) {
-                super::connected_prefix_conv::add_row_gradient(
-                    self,
-                    &prefix.bytes,
-                    i,
-                    &row,
-                    weights,
-                    gradient,
-                    cgrad,
-                )?;
-            }
+            super::connected_prefix_conv::accumulate_span(
+                self,
+                prefix,
+                start,
+                end,
+                &row,
+                gradient,
+                conv_grad.as_deref_mut(),
+            )?;
         }
         norm::finite(gradient)?;
         if let Some(cgrad) = &conv_grad {

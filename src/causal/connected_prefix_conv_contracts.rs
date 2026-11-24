@@ -150,4 +150,17 @@ fn admission_and_checkpoint_roundtrip() {
     let payloads = state.payloads().unwrap();
     let restored = State::restore(&payloads, geometry, 7).unwrap();
     assert_eq!(restored.prefix_conv, state.prefix_conv);
+    let spans = landmark_spans(b"the big dog sat", 4);
+    assert_eq!(
+        spans,
+        vec![
+            (0, 4),
+            (4, 8),
+            (8, 11),
+            (11, 12),
+            (12, 13),
+            (13, 14),
+            (14, 15)
+        ]
+    );
 }

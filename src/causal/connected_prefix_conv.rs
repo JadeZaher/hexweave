@@ -38,12 +38,40 @@ pub(super) fn offsets_for_len(weights_len: usize, width: usize) -> Result<&'stat
     }
 }
 
+/// Recent full-resolution byte suffix kept unpooled under `prefix_landmark`.
+const RECENT_BYTES: usize = 128;
+
+/// Partition `0..split` into word-boundary spans `(start, end)` (breaking after space/punctuation)
+/// and `split..len` into 1-byte spans.
+pub(super) fn landmark_spans(bytes: &[u8], recent: usize) -> Vec<(usize, usize)> {
+    let split = bytes.len().saturating_sub(recent);
+    let mut spans = Vec::with_capacity(split / 4 + bytes.len() - split + 1);
+    let mut start = 0;
+    for (i, &b) in bytes[..split].iter().enumerate() {
+        if b <= b' ' || b.is_ascii_punctuation() {
+            spans.push((start, i + 1));
+            start = i + 1;
+        }
+    }
+    if start < split {
+        spans.push((start, split));
+    }
+    for i in split..bytes.len() {
+        spans.push((i, i + 1));
+    }
+    spans
+}
+
 /// Admission: `anchor_exact` only, and mutually exclusive with `context_rows` and `shared` so the
-/// pilot stays attributable. `prefix_conv_wide` requires `prefix_conv`.
+/// pilot stays attributable. `prefix_conv_wide` and `prefix_landmark` require `prefix_conv`.
 pub(super) fn validate_options(options: &Options) -> Result<()> {
     ensure!(
         !options.prefix_conv_wide || options.prefix_conv,
         "connected prefix_conv_wide requires prefix_conv"
+    );
+    ensure!(
+        !options.prefix_landmark || (options.prefix_conv && options.rope),
+        "connected prefix_landmark requires prefix_conv and rope"
     );
     if !options.prefix_conv {
         return Ok(());
@@ -132,6 +160,7 @@ pub(super) fn build_prefix(
     for &byte in bytes {
         columns.push(shared.embedding_column(usize::from(byte))?);
     }
+    let mut raw_rows = Vec::with_capacity(bytes.len());
     for (position, base) in columns.iter().enumerate() {
         let mut column = base.clone();
         super::positions::add(position, &mut column)?;
@@ -144,9 +173,30 @@ pub(super) fn build_prefix(
                 }
             }
         }
-        let row = super::norm::rms(&column)?;
-        memory.extend(row.values);
-        inverse.push(row.inverse);
+        raw_rows.push(column);
+    }
+    let use_landmark = super::tuning::current().prefix_landmark && bytes.len() > RECENT_BYTES;
+    let spans = use_landmark.then(|| landmark_spans(bytes, RECENT_BYTES));
+    if let Some(spans) = &spans {
+        for &(start, end) in spans {
+            let mut mean = vec![0.0f32; d];
+            for col in &raw_rows[start..end] {
+                for j in 0..d {
+                    mean[j] += col[j];
+                }
+            }
+            let inv = ((end - start) as f32).recip();
+            mean.iter_mut().for_each(|v| *v *= inv);
+            let row = super::norm::rms(&mean)?;
+            memory.extend(row.values);
+            inverse.push(row.inverse);
+        }
+    } else {
+        for column in &raw_rows {
+            let row = super::norm::rms(column)?;
+            memory.extend(row.values);
+            inverse.push(row.inverse);
+        }
     }
     Ok(super::shared::Prefix {
         bytes: bytes.to_vec(),
@@ -155,7 +205,33 @@ pub(super) fn build_prefix(
         shared_version: shared.version,
         gated_states: None,
         conv_weights: Some(weights.to_vec()),
+        landmark_spans: spans,
     })
+}
+
+/// Accumulates one prefix row's pre-RMS adjoint across its byte span into `gradient` (E) and
+/// optionally `conv_grad`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn accumulate_span(
+    shared: &super::shared::Shared,
+    prefix: &super::shared::Prefix,
+    start: usize,
+    end: usize,
+    row: &[f32],
+    gradient: &mut [f32],
+    conv_grad: Option<&mut [f32]>,
+) -> Result<()> {
+    let mut conv_grad = conv_grad;
+    for i in start..end {
+        let byte = usize::from(prefix.bytes[i]);
+        for (j, &value) in row.iter().enumerate() {
+            gradient[j * super::geometry::VOCAB + byte] += value;
+        }
+        if let (Some(w), Some(cg)) = (&prefix.conv_weights, conv_grad.as_deref_mut()) {
+            add_row_gradient(shared, &prefix.bytes, i, row, w, gradient, cg)?;
+        }
+    }
+    Ok(())
 }
 
 /// Accumulates the causal short-conv gradients into `gradient` (E) and `conv_grad` for row `i`.

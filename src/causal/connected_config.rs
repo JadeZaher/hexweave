@@ -78,16 +78,12 @@ pub(super) struct Options {
     pub anchor_batch: u32,
     #[serde(default, skip_serializing)]
     pub write_behind_tiles: usize,
-    /// Decoded-bundle residency cap in `workers..=TILES` (absent: `workers`); never identity.
     #[serde(default, skip_serializing)]
     pub resident_tiles: Option<usize>,
-    /// Whether tiles read retrieved shared memory; false feeds zeros (forward-input ablation).
     #[serde(skip_serializing_if = "is_true")]
     pub history: bool,
-    /// Prioritized replay of past anchors under `anchor_exact`; absent is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay: Option<Replay>,
-    /// Per-tile local-rate floor and change-driven warm restarts; absent is off (CONNECTED.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart: Option<Restart>,
     /// Visit-share balance of tile rate, training routes and memory (CONNECTED.md §Visit balance).
@@ -117,6 +113,9 @@ pub(super) struct Options {
     /// EXPERIMENT: RoPE relative attention scores; omits absolute sinusoidal positions from rows.
     #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
     pub rope: bool,
+    /// EXPERIMENT: word-boundary landmark pooling for older prefix rows (>128 bytes back).
+    #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
+    pub prefix_landmark: bool,
 }
 
 fn is_true(value: &bool) -> bool {
@@ -158,6 +157,7 @@ impl Default for Options {
             prefix_conv: false,
             prefix_conv_wide: false,
             rope: false,
+            prefix_landmark: false,
         }
     }
 }

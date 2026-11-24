@@ -63,6 +63,9 @@ pub(super) struct Knobs {
     /// Rotary positional embeddings in attention scores; omits absolute positions from rows.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub rope: bool,
+    /// Word-boundary landmark pooling for older prefix rows (>128 bytes back).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub prefix_landmark: bool,
 }
 
 impl Knobs {
@@ -90,6 +93,7 @@ impl Knobs {
         slice_mode: super::connected_config::SliceMode::Full,
         visit_norm: true,
         rope: false,
+        prefix_landmark: false,
     };
 
     /// Core path (causal-latent-v1): latent Adam on tiles and E, greedy routes, pinned forward.
@@ -178,6 +182,7 @@ pub(super) fn set_connected(options: &super::connected_config::Options) {
             slice_mode: options.slice_mode,
             visit_norm: options.visit_norm,
             rope: options.rope,
+            prefix_landmark: options.prefix_landmark,
             ..cell.get()
         })
     });
