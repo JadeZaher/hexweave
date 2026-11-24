@@ -33,8 +33,13 @@ pub(super) fn forward(tile: &Tile, input: &[f32], memory: &[f32]) -> Result<Cach
         let mut score_vector = tile.transpose_rows(K, start, k, &query[start..start + k])?;
         norm::scale_in_place(&mut score_vector, score_scale)?;
         let scores = &mut probabilities[head * length..(head + 1) * length];
-        for (score, row) in scores.iter_mut().zip(memory.chunks_exact(d)) {
-            *score = dot(row, &score_vector);
+        let rope = super::tuning::current().rope;
+        for (pos, (score, row)) in scores.iter_mut().zip(memory.chunks_exact(d)).enumerate() {
+            *score = if rope {
+                super::positions::rope_dot(row, &score_vector, length - 1 - pos)
+            } else {
+                dot(row, &score_vector)
+            };
         }
         norm::softmax(scores)?;
         let summary = &mut summaries[head * d..(head + 1) * d];

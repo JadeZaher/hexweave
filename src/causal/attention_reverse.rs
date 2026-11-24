@@ -83,7 +83,15 @@ fn head_backward(
     let probabilities = &cache.probabilities[head * length..(head + 1) * length];
     let scores = score_adjoint(memory, &summary_adjoint, probabilities)?;
     let mut score_vector_adjoint = vec![0.0; d];
-    weighted_sum(&mut score_vector_adjoint, memory, &scores);
+    let rope = super::tuning::current().rope;
+    if rope {
+        for (pos, (row, &score)) in memory.chunks_exact(d).zip(&scores).enumerate() {
+            let dist = (length - 1 - pos) as isize;
+            super::positions::rope_add_scaled(&mut score_vector_adjoint, row, score, -dist);
+        }
+    } else {
+        weighted_sum(&mut score_vector_adjoint, memory, &scores);
+    }
     norm::finite(&score_vector_adjoint)?;
     let mut query = tile.project_rows(K, start, k, &score_vector_adjoint)?;
     norm::scale_in_place(&mut query, score_scale)?;
@@ -134,15 +142,26 @@ fn add_prefix(
     key: &[f32],
     value: &[f32],
 ) {
-    for ((row, &score), &probability) in prefix
+    let length = scores.len();
+    let rope = super::tuning::current().rope;
+    for (pos, ((row, &score), &probability)) in prefix
         .chunks_exact_mut(key.len())
         .zip(scores)
         .zip(probabilities)
+        .enumerate()
     {
         // A prefix row affects both its attention score and its weighted value.
-        for ((out, &k), &v) in row.iter_mut().zip(key).zip(value) {
-            *out += score * k;
-            *out += probability * v;
+        if rope {
+            let dist = (length - 1 - pos) as isize;
+            super::positions::rope_add_scaled(row, key, score, dist);
+            for (out, &v) in row.iter_mut().zip(value) {
+                *out += probability * v;
+            }
+        } else {
+            for ((out, &k), &v) in row.iter_mut().zip(key).zip(value) {
+                *out += score * k;
+                *out += probability * v;
+            }
         }
     }
 }

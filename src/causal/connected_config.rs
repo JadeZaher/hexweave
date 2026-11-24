@@ -62,13 +62,9 @@ pub(super) struct Options {
     pub gain_min: f32,
     pub gain_max: f32,
     pub max_update_norm: f64,
-    /// Decoupled decay: a touched master keeps `1 - weight_decay * step rate * realized multiplier`.
     pub weight_decay: f64,
-    /// Per-matrix master RMS bound, restored by uniform projection after each commit.
     pub master_rms_cap: f64,
-    /// Adam rate of predicted-credit (local) tile steps; E, bias and routes keep `rate`.
     pub local_rate: f64,
-    /// Schedule on `local_rate` by anchor index (v5.2); the other learners stay constant.
     pub local_decay: Decay,
     #[serde(default, skip_serializing_if = "CreditMode::is_default")]
     pub credit_mode: CreditMode,
@@ -119,6 +115,9 @@ pub(super) struct Options {
     /// EXPERIMENT: learned depthwise causal 3-lag conv over byte embeddings in prefix rows.
     #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
     pub prefix_conv: bool,
+    /// EXPERIMENT: RoPE relative attention scores; omits absolute sinusoidal positions from rows.
+    #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
+    pub rope: bool,
 }
 
 fn is_true(value: &bool) -> bool {
@@ -158,6 +157,7 @@ impl Default for Options {
             context_rows: false,
             context_gate: false,
             prefix_conv: false,
+            rope: false,
         }
     }
 }

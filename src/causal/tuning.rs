@@ -60,6 +60,9 @@ pub(super) struct Knobs {
     /// Post-visit RMS normalization when `connected`; false is `connected.visit_norm: false`.
     #[serde(skip_serializing_if = "is_true")]
     pub visit_norm: bool,
+    /// Rotary positional embeddings in attention scores; omits absolute positions from rows.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rope: bool,
 }
 
 impl Knobs {
@@ -86,6 +89,7 @@ impl Knobs {
         connected_fp32: false,
         slice_mode: super::connected_config::SliceMode::Full,
         visit_norm: true,
+        rope: false,
     };
 
     /// Core path (causal-latent-v1): latent Adam on tiles and E, greedy routes, pinned forward.
@@ -173,6 +177,7 @@ pub(super) fn set_connected(options: &super::connected_config::Options) {
         cell.set(Knobs {
             slice_mode: options.slice_mode,
             visit_norm: options.visit_norm,
+            rope: options.rope,
             ..cell.get()
         })
     });
