@@ -1,5 +1,5 @@
-//! EXPERIMENT causal short-conv prefix rows: each row adds a learned depthwise linear mix of the
-//! preceding `LAGS` byte embeddings before RMS normalization, with exact gradients.
+//! EXPERIMENT causal short-conv prefix rows: each row adds a learned depthwise linear mix of
+//! preceding byte embeddings before RMS normalization, with exact gradients.
 
 use super::connected_adam as adam;
 use super::connected_config::{CreditMode, Options};
@@ -8,17 +8,43 @@ use super::geometry::Geometry;
 use super::tuning::Latent;
 use anyhow::{ensure, Result};
 
-/// Number of preceding byte lags mixed into each prefix row (4-byte local receptive field).
-pub(super) const LAGS: usize = 3;
+/// Default 3-lag offsets (4-byte local receptive field).
+pub(super) const NARROW_OFFSETS: [usize; 3] = [1, 2, 3];
+/// Dilated 8-lag offsets (17-byte ~3-4 word phrase receptive field).
+pub(super) const WIDE_OFFSETS: [usize; 8] = [1, 2, 3, 4, 6, 8, 12, 16];
 
 /// Serde skip: the default (off) stays out of options identity and serialization.
 pub(super) fn is_off(value: &bool) -> bool {
     !*value
 }
 
+/// Active lag offsets for `options`.
+pub(super) fn offsets(options: &Options) -> &'static [usize] {
+    if options.prefix_conv_wide {
+        &WIDE_OFFSETS
+    } else {
+        &NARROW_OFFSETS
+    }
+}
+
+/// Resolves lag offsets from a weight vector length and model width.
+pub(super) fn offsets_for_len(weights_len: usize, width: usize) -> Result<&'static [usize]> {
+    if weights_len == NARROW_OFFSETS.len() * width {
+        Ok(&NARROW_OFFSETS)
+    } else if weights_len == WIDE_OFFSETS.len() * width {
+        Ok(&WIDE_OFFSETS)
+    } else {
+        anyhow::bail!("prefix conv weight shape mismatch")
+    }
+}
+
 /// Admission: `anchor_exact` only, and mutually exclusive with `context_rows` and `shared` so the
-/// pilot stays attributable.
+/// pilot stays attributable. `prefix_conv_wide` requires `prefix_conv`.
 pub(super) fn validate_options(options: &Options) -> Result<()> {
+    ensure!(
+        !options.prefix_conv_wide || options.prefix_conv,
+        "connected prefix_conv_wide requires prefix_conv"
+    );
     if !options.prefix_conv {
         return Ok(());
     }
@@ -37,11 +63,11 @@ pub(super) fn validate_options(options: &Options) -> Result<()> {
     Ok(())
 }
 
-/// A fresh zero-initialized depthwise conv master (`LAGS * width` weights) when `prefix_conv` is
+/// A fresh zero-initialized depthwise conv master (`lags * width` weights) when `prefix_conv` is
 /// enabled; at step 0 the forward pass is bit-exact with raw prefix rows.
 pub(super) fn fresh(geometry: Geometry, options: &Options) -> Option<Latent> {
     options.prefix_conv.then(|| {
-        let len = LAGS * geometry.width;
+        let len = offsets(options).len() * geometry.width;
         Latent {
             weights: vec![0.0; len],
             moments: vec![0.0; 2 * len],
@@ -50,7 +76,7 @@ pub(super) fn fresh(geometry: Geometry, options: &Options) -> Option<Latent> {
     })
 }
 
-/// Current depthwise conv weights (`LAGS * width`), or `None` when off.
+/// Current depthwise conv weights (`lags * width`), or `None` when off.
 pub(super) fn weights(conv: &Option<Latent>) -> Option<&[f32]> {
     conv.as_ref().map(|latent| latent.weights.as_slice())
 }
@@ -68,7 +94,7 @@ pub(super) fn step(
     Ok(())
 }
 
-/// Present exactly when the option is; finite `LAGS * width` master whose Adam clock tracks
+/// Present exactly when the option is; finite `lags * width` master whose Adam clock tracks
 /// `anchors`.
 pub(super) fn validate(state: &State) -> Result<()> {
     ensure!(
@@ -76,7 +102,8 @@ pub(super) fn validate(state: &State) -> Result<()> {
         "connected prefix_conv/options mismatch"
     );
     if let Some(latent) = &state.prefix_conv {
-        adam::validate(latent, LAGS * state.geometry.width)?;
+        let expected = offsets(&state.options).len() * state.geometry.width;
+        adam::validate(latent, expected)?;
         ensure!(
             latent.step == state.anchors,
             "connected prefix_conv step mismatch"
@@ -85,15 +112,16 @@ pub(super) fn validate(state: &State) -> Result<()> {
     Ok(())
 }
 
-/// Builds a prefix with a learned depthwise causal short conv over the preceding `LAGS` byte
-/// embeddings before RMS normalization.
+/// Builds a prefix with a learned depthwise causal short conv over preceding byte embeddings
+/// before RMS normalization.
 pub(super) fn build_prefix(
     shared: &super::shared::Shared,
     bytes: &[u8],
     weights: &[f32],
 ) -> Result<super::shared::Prefix> {
     let d = shared.geometry.width;
-    super::norm::vector(weights, LAGS * d)?;
+    let lags = offsets_for_len(weights.len(), d)?;
+    super::norm::vector(weights, lags.len() * d)?;
     ensure!(
         (1..=shared.geometry.context).contains(&bytes.len()),
         "invalid visible prefix length"
@@ -107,9 +135,9 @@ pub(super) fn build_prefix(
     for (position, base) in columns.iter().enumerate() {
         let mut column = base.clone();
         super::positions::add(position, &mut column)?;
-        for lag in 1..=LAGS {
+        for (tap, &lag) in lags.iter().enumerate() {
             if let Some(prev) = position.checked_sub(lag) {
-                let w = &weights[(lag - 1) * d..lag * d];
+                let w = &weights[tap * d..(tap + 1) * d];
                 let p = &columns[prev];
                 for j in 0..d {
                     column[j] += w[j] * p[j];
@@ -141,11 +169,12 @@ pub(super) fn add_row_gradient(
     conv_grad: &mut [f32],
 ) -> Result<()> {
     let d = shared.geometry.width;
-    for lag in 1..=LAGS {
+    let lags = offsets_for_len(weights.len(), d)?;
+    for (tap, &lag) in lags.iter().enumerate() {
         if let Some(prev) = i.checked_sub(lag) {
             let prev_byte = usize::from(bytes[prev]);
             let prev_col = shared.embedding_column(prev_byte)?;
-            let offset = (lag - 1) * d;
+            let offset = tap * d;
             for j in 0..d {
                 gradient[j * super::geometry::VOCAB + prev_byte] += weights[offset + j] * row[j];
                 conv_grad[offset + j] += prev_col[j] * row[j];

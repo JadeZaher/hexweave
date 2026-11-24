@@ -235,11 +235,11 @@ impl Shared {
         norm::vector(&prefix.inverse, prefix.bytes.len())?;
         norm::vector(prefix_adjoint, prefix.memory.len())?;
         norm::vector(gradient, self.embedding.len())?;
-        let lags = super::connected_prefix_conv::LAGS;
         let mut conv_grad = match &prefix.conv_weights {
             Some(weights) => {
-                norm::vector(weights, lags * d)?;
-                Some(vec![0.0f32; lags * d])
+                let lags = super::connected_prefix_conv::offsets_for_len(weights.len(), d)?;
+                norm::vector(weights, lags.len() * d)?;
+                Some(vec![0.0f32; lags.len() * d])
             }
             None => None,
         };

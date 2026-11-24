@@ -21,12 +21,12 @@ fn zero_init_parity_and_strict_causality() {
     let (shared, _) = fp32_shared(geometry, 7);
     let bytes = b"the cats";
     let plain = shared.prefix(bytes).unwrap();
-    let zeros = vec![0.0f32; LAGS * geometry.width];
+    let zeros = vec![0.0f32; NARROW_OFFSETS.len() * geometry.width];
     let with_zero = shared.prefix_with_conv(bytes, Some(&zeros)).unwrap();
     assert_eq!(plain.memory, with_zero.memory);
     assert_eq!(plain.inverse, with_zero.inverse);
 
-    let weights: Vec<f32> = (0..LAGS * geometry.width)
+    let weights: Vec<f32> = (0..NARROW_OFFSETS.len() * geometry.width)
         .map(|i| ((i as f32) * 0.13).sin() * 0.4)
         .collect();
     let before = shared.prefix_with_conv(bytes, Some(&weights)).unwrap();
@@ -44,7 +44,7 @@ fn prefix_conv_gradients_match_finite_differences() {
     let d = geometry.width;
     let (mut shared, mut latent) = fp32_shared(geometry, 11);
     let bytes = b"abracad";
-    let mut weights: Vec<f32> = (0..LAGS * d)
+    let mut weights: Vec<f32> = (0..NARROW_OFFSETS.len() * d)
         .map(|i| ((i as f32) * 0.21 + 0.5).cos() * 0.35)
         .collect();
     let prefix = shared.prefix_with_conv(bytes, Some(&weights)).unwrap();
@@ -105,9 +105,15 @@ fn prefix_conv_gradients_match_finite_differences() {
 #[test]
 fn admission_and_checkpoint_roundtrip() {
     let default = Options::default();
-    assert!(!serde_json::to_string(&default)
-        .unwrap()
-        .contains("prefix_conv"));
+    let encoded = serde_json::to_string(&default).unwrap();
+    assert!(!encoded.contains("prefix_conv") && !encoded.contains("prefix_conv_wide"));
+
+    let wide_only = Options {
+        prefix_conv_wide: true,
+        credit_mode: CreditMode::AnchorExact,
+        ..Options::default()
+    };
+    assert!(wide_only.validate().is_err());
 
     let mut bad = Options {
         prefix_conv: true,

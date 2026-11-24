@@ -70,16 +70,12 @@ pub(super) struct Options {
     pub credit_mode: CreditMode,
     #[serde(default, skip_serializing_if = "SliceMode::is_default")]
     pub slice_mode: SliceMode,
-    /// Training route choice (CONNECTED.md §Greedy training routes); default sampled.
     #[serde(default, skip_serializing_if = "RouteTraining::is_default")]
     pub route_training: RouteTraining,
-    /// Per-anchor share of greedy-mode passes that sample their route instead; default 0.
     #[serde(default, skip_serializing_if = "super::connected_route::is_zero")]
     pub route_explore: f64,
-    /// Anchors per tile update under `anchor_exact` (CONNECTED.md §Anchor waves); default 1.
     #[serde(skip_serializing_if = "super::connected_wave::is_one")]
     pub anchor_batch: u32,
-    /// Evicted dirty bundles held encoded in RAM before a disk write; paging only, never identity.
     #[serde(default, skip_serializing)]
     pub write_behind_tiles: usize,
     /// Decoded-bundle residency cap in `workers..=TILES` (absent: `workers`); never identity.
@@ -115,6 +111,9 @@ pub(super) struct Options {
     /// EXPERIMENT: learned depthwise causal 3-lag conv over byte embeddings in prefix rows.
     #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
     pub prefix_conv: bool,
+    /// EXPERIMENT: widens `prefix_conv` to 8 dilated lags [1,2,3,4,6,8,12,16] (17-byte phrase).
+    #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
+    pub prefix_conv_wide: bool,
     /// EXPERIMENT: RoPE relative attention scores; omits absolute sinusoidal positions from rows.
     #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
     pub rope: bool,
@@ -157,6 +156,7 @@ impl Default for Options {
             context_rows: false,
             context_gate: false,
             prefix_conv: false,
+            prefix_conv_wide: false,
             rope: false,
         }
     }
