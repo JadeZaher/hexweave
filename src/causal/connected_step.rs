@@ -177,7 +177,9 @@ pub(super) fn step_shared(
             options,
         )?;
     }
-    super::connected_context_gate::step(&mut state.gate, credit.gate_gradient, rate, options)
+    super::connected_context_gate::step(&mut state.gate, credit.gate_gradient, rate, options)?;
+    let conv_grad = credit.conv_gradient.as_deref();
+    super::connected_prefix_conv::step(&mut state.prefix_conv, conv_grad, rate, options)
 }
 
 /// Advances the cursor and anchor count and folds the anchor into the counters and baseline.

@@ -23,6 +23,8 @@ pub(super) struct Prefix {
     pub shared_version: u64,
     /// Row-major detached states added to the rows (zero where none), kept for the gate gradient.
     pub gated_states: Option<Vec<f32>>,
+    /// Depthwise causal conv weights (`LAGS * width`) used to build this prefix, if enabled.
+    pub conv_weights: Option<Vec<f32>>,
 }
 
 pub(super) struct Readout {
@@ -100,6 +102,15 @@ impl Shared {
         self.prefix_with(bytes, None, |_, _| None)
     }
 
+    /// Rebuild all visible embedding rows with an optional depthwise causal short conv over the
+    /// preceding `LAGS` byte embeddings before RMS normalization.
+    pub fn prefix_with_conv(&self, bytes: &[u8], conv: Option<&[f32]>) -> Result<Prefix> {
+        match conv {
+            Some(weights) => super::connected_prefix_conv::build_prefix(self, bytes, weights),
+            None => self.prefix(bytes),
+        }
+    }
+
     /// `prefix`, row i adding `gate * extra(i, raw row)` (a detached constant; unscaled when `gate`
     /// is None) before normalization.
     pub fn prefix_with<'a>(
@@ -137,6 +148,7 @@ impl Shared {
             inverse,
             shared_version: self.version,
             gated_states: None,
+            conv_weights: None,
         })
     }
 
@@ -198,6 +210,18 @@ impl Shared {
         prefix_adjoint: &[f32],
         gradient: &mut [f32],
     ) -> Result<()> {
+        let _ = self.add_prefix_gradient_with_conv(prefix, prefix_adjoint, gradient)?;
+        Ok(())
+    }
+
+    /// Sum normalized prefix occurrences into `gradient` and, when `prefix.conv_weights` is set,
+    /// return the exact depthwise causal conv gradient.
+    pub fn add_prefix_gradient_with_conv(
+        &self,
+        prefix: &Prefix,
+        prefix_adjoint: &[f32],
+        gradient: &mut [f32],
+    ) -> Result<Option<Vec<f32>>> {
         let d = self.geometry.width;
         ensure!(
             prefix.shared_version == self.version,
@@ -211,6 +235,14 @@ impl Shared {
         norm::vector(&prefix.inverse, prefix.bytes.len())?;
         norm::vector(prefix_adjoint, prefix.memory.len())?;
         norm::vector(gradient, self.embedding.len())?;
+        let lags = super::connected_prefix_conv::LAGS;
+        let mut conv_grad = match &prefix.conv_weights {
+            Some(weights) => {
+                norm::vector(weights, lags * d)?;
+                Some(vec![0.0f32; lags * d])
+            }
+            None => None,
+        };
         for (i, &byte) in prefix.bytes.iter().enumerate() {
             let row = norm::backward(
                 &prefix.memory[i * d..(i + 1) * d],
@@ -220,8 +252,23 @@ impl Shared {
             for (j, &value) in row.iter().enumerate() {
                 gradient[j * VOCAB + usize::from(byte)] += value;
             }
+            if let (Some(weights), Some(cgrad)) = (&prefix.conv_weights, conv_grad.as_mut()) {
+                super::connected_prefix_conv::add_row_gradient(
+                    self,
+                    &prefix.bytes,
+                    i,
+                    &row,
+                    weights,
+                    gradient,
+                    cgrad,
+                )?;
+            }
         }
-        norm::finite(gradient)
+        norm::finite(gradient)?;
+        if let Some(cgrad) = &conv_grad {
+            norm::finite(cgrad)?;
+        }
+        Ok(conv_grad)
     }
 
     pub fn apply(&mut self, gradient: &[f32]) -> Result<usize> {

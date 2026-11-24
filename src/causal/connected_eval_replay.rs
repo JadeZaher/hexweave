@@ -120,7 +120,10 @@ impl<'a> Replay<'a> {
                 let shared = &self.state.shared;
                 Ok(connected_context::rows(shared, bytes, buffer, key, raw_before, gate)?.0)
             }
-            None => self.state.shared.prefix(bytes),
+            None => {
+                let conv = super::super::connected_prefix_conv::weights(&self.state.prefix_conv);
+                self.state.shared.prefix_with_conv(bytes, conv)
+            }
         }
     }
 

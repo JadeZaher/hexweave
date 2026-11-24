@@ -96,6 +96,8 @@ pub(super) struct State {
     pub context: Option<super::connected_context::Context>,
     /// Context gate master (`weights[0]` is g), present exactly when `options.context_gate` is.
     pub gate: Option<Latent>,
+    /// Depthwise causal prefix conv master (`LAGS * width`), present when `options.prefix_conv` is.
+    pub prefix_conv: Option<Latent>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -133,6 +135,8 @@ struct Record {
     shared: Option<super::connected_sections::Saved>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gate: Option<AdamRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prefix_conv: Option<AdamRecord>,
 }
 
 impl AdamRecord {
@@ -180,6 +184,7 @@ impl State {
             sections: super::connected_sections::fresh(geometry, seed, options)?,
             context: super::connected_context::fresh(geometry, options),
             gate: super::connected_context_gate::fresh(options),
+            prefix_conv: super::connected_prefix_conv::fresh(geometry, options),
         };
         if options.precision == super::connected_precision::Precision::Fp32 {
             state.shared_latent = Some(super::connected_adam::fresh(
@@ -227,6 +232,7 @@ impl State {
             balance: self.balance.clone(),
             shared,
             gate: self.gate.as_ref().map(AdamRecord::of),
+            prefix_conv: self.prefix_conv.as_ref().map(AdamRecord::of),
         };
         let mut payloads = BTreeMap::from([
             ("connected.json".into(), serde_json::to_vec(&record)?),
@@ -281,6 +287,7 @@ impl State {
             sections,
             context: super::connected_context::fresh(geometry, &record.options),
             gate: record.gate.map(AdamRecord::latent),
+            prefix_conv: record.prefix_conv.map(AdamRecord::latent),
         };
         state.attach_view(super::connected_precision::View::Fp32)?;
         state.validate()?;

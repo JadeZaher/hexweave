@@ -25,7 +25,6 @@ impl CreditMode {
     pub const fn is_default(&self) -> bool {
         matches!(self, Self::Lanes)
     }
-
     pub const fn uses_lanes(self) -> bool {
         matches!(self, Self::Lanes | Self::Hybrid)
     }
@@ -67,8 +66,7 @@ pub(super) struct Options {
     pub weight_decay: f64,
     /// Per-matrix master RMS bound, restored by uniform projection after each commit.
     pub master_rms_cap: f64,
-    /// Adam rate of predicted-credit (local) tile steps and their decay; E, bias and routes keep
-    /// `rate`, the predictor `predictor_rate`.
+    /// Adam rate of predicted-credit (local) tile steps; E, bias and routes keep `rate`.
     pub local_rate: f64,
     /// Schedule on `local_rate` by anchor index (v5.2); the other learners stay constant.
     pub local_decay: Decay,
@@ -118,6 +116,9 @@ pub(super) struct Options {
     /// EXPERIMENT: learned scalar (init 0) scaling the buffered states in the rows (CONNECTED.md).
     #[serde(skip_serializing_if = "super::connected_context::is_off")]
     pub context_gate: bool,
+    /// EXPERIMENT: learned depthwise causal 3-lag conv over byte embeddings in prefix rows.
+    #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
+    pub prefix_conv: bool,
 }
 
 fn is_true(value: &bool) -> bool {
@@ -156,6 +157,7 @@ impl Default for Options {
             shared: None,
             context_rows: false,
             context_gate: false,
+            prefix_conv: false,
         }
     }
 }
@@ -212,9 +214,10 @@ impl Options {
         self.restart.map_or(Ok(()), |restart| restart.validate())?;
         super::connected_reach::validate(self)?;
         self.balance
-            .map_or(Ok(()), |balance| balance.validate(self.credit_mode))?;
+            .map_or(Ok(()), |b| b.validate(self.credit_mode))?;
         super::connected_sections::validate_options(self)?;
         super::connected_context::validate(self)?;
+        super::connected_prefix_conv::validate_options(self)?;
         self.validate_paging_and_replay()
     }
 
@@ -267,8 +270,6 @@ impl Options {
     pub fn validate_run(&self, config: &Config) -> Result<()> {
         self.validate()?;
         super::connected_wave::validate_run(self, config)?;
-        // A tile step's realized multiplier never exceeds gain_max, so every decay keeps a master.
-        // max() is future-proofing: within current ranges only `rate` can trip this bound.
         let plasticity = self.restart.map_or(1.0, |restart| restart.max_plasticity());
         let multiplier = super::connected_balance::max_multiplier(self);
         let rate = config

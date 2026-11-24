@@ -140,7 +140,10 @@ pub(super) fn replay_salted<S: TrainingSource>(
     );
     let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
     let cursor = source.replay_cursor(position)?;
-    let prefix = state.shared.prefix(&source.pending_prefix(&cursor)?)?;
+    let conv = super::connected_prefix_conv::weights(&state.prefix_conv);
+    let prefix = state
+        .shared
+        .prefix_with_conv(&source.pending_prefix(&cursor)?, conv)?;
     let random = tuning::hash(state.seed, &[state.anchors, position, salt]);
     let key = [state.anchors, position, salt];
     let draw = super::connected_route::draw(&state.options, state, &key, random);

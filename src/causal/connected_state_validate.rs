@@ -95,6 +95,7 @@ impl State {
             "connected contextual-row buffer/options mismatch"
         );
         super::super::connected_context_gate::validate(self)?;
+        super::super::connected_prefix_conv::validate(self)?;
         self.validate_bias()?;
         self.validate_shared()
     }

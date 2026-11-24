@@ -181,7 +181,8 @@ pub(super) fn similarity(
         for probe in probes.iter().filter(|probe| round < probe.scored) {
             if entries.len() < SIMILARITY_POSITIONS {
                 let bytes = window_before(&probe.bytes, probe.first + round, window);
-                let prefix = state.shared.prefix(&bytes)?;
+                let conv = super::super::connected_prefix_conv::weights(&state.prefix_conv);
+                let prefix = state.shared.prefix_with_conv(&bytes, conv)?;
                 let sections = state.sections.as_ref();
                 let (input, _) = entry(sections, state.geometry, &prefix)?;
                 entries.push((input, prefix.memory));

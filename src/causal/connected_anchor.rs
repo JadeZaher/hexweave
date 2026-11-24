@@ -65,6 +65,8 @@ pub(super) struct Credit {
     pub read_adjoint: Option<Vec<f32>>,
     /// dL/dg of the context gate (CONNECTED.md §Contextual rows); None without the option.
     pub gate_gradient: Option<f32>,
+    /// dL/dconv of the causal prefix conv (`LAGS * width`); None without `prefix_conv`.
+    pub conv_gradient: Option<Vec<f32>>,
 }
 
 /// Execute a target-free route from the prefix's last row; each frame retains its exact detached
@@ -187,7 +189,8 @@ pub(super) fn gather<S: TileStore>(
     norm::add(&mut prefix_adjoint[final_row..], &upstream)?;
     let read_adjoint = trace.read.as_ref().map(|_| upstream);
     let mut embedding = task.embedding_gradient;
-    shared.add_prefix_gradient(prefix, &prefix_adjoint, &mut embedding)?;
+    let conv_gradient =
+        shared.add_prefix_gradient_with_conv(prefix, &prefix_adjoint, &mut embedding)?;
     let gate_gradient =
         super::connected_context_gate::gradient(prefix, &prefix_adjoint, shared.geometry.width)?;
     Ok(Credit {
@@ -200,6 +203,7 @@ pub(super) fn gather<S: TileStore>(
         adjoint_norms,
         read_adjoint,
         gate_gradient,
+        conv_gradient,
     })
 }
 

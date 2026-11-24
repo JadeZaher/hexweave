@@ -157,7 +157,8 @@ pub(super) fn rows(
 /// The live anchor's prefix, keyed by its anchor index and counted in the buffer's tally.
 pub(super) fn anchor_prefix(state: &mut State, bytes: &[u8]) -> Result<Prefix> {
     let Some(context) = state.context.as_mut() else {
-        return state.shared.prefix(bytes);
+        let conv = super::connected_prefix_conv::weights(&state.prefix_conv);
+        return state.shared.prefix_with_conv(bytes, conv);
     };
     let gate = super::connected_context_gate::value(&state.gate);
     let (prefix, tally) = rows(&state.shared, bytes, context, state.anchors, 0, gate)?;

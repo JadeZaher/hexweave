@@ -36,6 +36,7 @@ mod connected_precision_contracts;
 mod connected_predictor;
 #[cfg(test)]
 mod connected_predictor_contracts;
+mod connected_prefix_conv;
 mod connected_quantization;
 mod connected_reach;
 mod connected_replay;
