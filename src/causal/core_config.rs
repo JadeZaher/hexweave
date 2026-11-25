@@ -138,7 +138,10 @@ impl Config {
         );
         ensure!(self.eval_spans >= 1, "eval_spans must be at least 1");
         if let Data::Corpus { window, .. } = &self.data {
-            let max_window = if self.connected.is_some_and(|o| o.prefix_landmark && o.rope) {
+            let max_window = if self
+                .connected
+                .is_some_and(|o| (o.prefix_landmark || o.log_spans) && o.rope)
+            {
                 4095
             } else {
                 1023
@@ -171,6 +174,7 @@ impl Config {
             visit_norm: self.connected.is_none_or(|o| o.visit_norm),
             rope: self.connected.is_some_and(|o| o.rope),
             prefix_landmark: self.connected.is_some_and(|o| o.prefix_landmark),
+            log_spans: self.connected.is_some_and(|o| o.log_spans),
             ..Knobs::core(self.rate, self.seed)
         }
     }

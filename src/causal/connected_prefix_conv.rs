@@ -39,7 +39,7 @@ pub(super) fn offsets_for_len(weights_len: usize, width: usize) -> Result<&'stat
 }
 
 pub(super) use super::connected_landmark::{
-    slice_for_step, spans as landmark_spans, MAX_LANDMARK_BYTES, RECENT_BYTES,
+    log_spans, slice_for_step, spans as landmark_spans, MAX_LANDMARK_BYTES, RECENT_BYTES,
 };
 
 /// Admission: `anchor_exact` only, and mutually exclusive with `context_rows` and `shared` so the
@@ -56,6 +56,10 @@ pub(super) fn validate_options(options: &Options) -> Result<()> {
     ensure!(
         !options.prefix_landmark || (options.prefix_conv && options.rope),
         "connected prefix_landmark requires prefix_conv and rope"
+    );
+    ensure!(
+        !options.log_spans || (options.prefix_conv && options.rope && !options.prefix_landmark),
+        "connected log_spans requires prefix_conv and rope, and refuses prefix_landmark"
     );
     if !options.prefix_conv {
         return Ok(());
@@ -134,7 +138,8 @@ pub(super) fn build_prefix(
     let d = shared.geometry.width;
     let lags = offsets_for_len(weights.len(), d)?;
     super::norm::vector(weights, lags.len() * d)?;
-    let max_bytes = if super::tuning::current().prefix_landmark {
+    let knobs = super::tuning::current();
+    let max_bytes = if knobs.prefix_landmark || knobs.log_spans {
         MAX_LANDMARK_BYTES
     } else {
         shared.geometry.context
@@ -164,8 +169,13 @@ pub(super) fn build_prefix(
         }
         raw_rows.push(column);
     }
-    let use_landmark = super::tuning::current().prefix_landmark && bytes.len() > RECENT_BYTES;
-    let spans = use_landmark.then(|| landmark_spans(bytes, RECENT_BYTES));
+    let spans = if knobs.log_spans {
+        Some(log_spans(bytes.len()))
+    } else if knobs.prefix_landmark && bytes.len() > RECENT_BYTES {
+        Some(landmark_spans(bytes, RECENT_BYTES))
+    } else {
+        None
+    };
     if let Some(spans) = &spans {
         for &(start, end) in spans {
             let mut mean = vec![0.0f32; d];

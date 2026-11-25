@@ -1,21 +1,22 @@
 //! Observed anchor followed by predictor-driven local lanes; see AGENTS.md.
 
-use super::connected_anchor::{self, Credit, Trace};
-use super::connected_config::{CreditMode, Options};
-use super::connected_lane_apply::Accumulator;
-use super::connected_restart::{self as restart, Mark};
-use super::connected_signal::{Kind, Record};
-use super::connected_state::State;
-use super::connected_store::Store;
-use super::connected_update;
-use super::execution::TrainingSource;
-use super::geometry::TILES;
-use super::shared::Prefix;
-use super::tile_gradients::TileGradients;
-use super::tuning;
+use super::{
+    connected_anchor::{self, Credit, Trace},
+    connected_config::{CreditMode, Options},
+    connected_lane_apply::Accumulator,
+    connected_restart::{self as restart, Mark},
+    connected_signal::{Kind, Record},
+    connected_state::State,
+    connected_store::Store,
+    connected_update,
+    execution::TrainingSource,
+    geometry::TILES,
+    shared::Prefix,
+    tile_gradients::TileGradients,
+    tuning,
+};
 use anyhow::{ensure, Result};
 
-/// Only a complete anchor-plus-local phase can become checkpointable.
 pub(super) fn step<S: TrainingSource>(
     state: &mut State,
     store: &mut Store,
@@ -34,7 +35,7 @@ pub(super) fn step<S: TrainingSource>(
     tuning::set_connected(&options);
     state.ready = false;
     let mark = Mark::of(state);
-    // Restarts run once the anchor's updates are all committed (CONNECTED.md §Warm restarts).
+    // Restarts run once the anchor's updates are all committed.
     let result = complete(state, store, source, options, rate, threaded)
         .and_then(|loss| restart::finish(state, store, source, &mark, loss).map(|()| loss));
     if result.is_ok() {
@@ -57,17 +58,25 @@ fn complete<S: TrainingSource>(
 ) -> Result<f32> {
     let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
     let (bytes, prefix, trace) = forward(state, store, source, options, &revisions)?;
+    let full = source.pending_prefix(&state.cursor)?.len();
+    let (s, tile_opts) = super::connected_landmark::scaled(options, bytes.len(), full);
     let target = source.anchor_target(&state.cursor)?;
     let mut credit = connected_anchor::gather(&state.shared, store, &prefix, &trace, target.byte)?;
     super::connected_sections_read::observe(state, store, &prefix, &trace, &mut credit)?;
-    // Replayed anchors run under the same weights; only their tile gradients survive.
     let mut replayed = Accumulator::default();
     super::connected_replay::run(state, store, source, &mut replayed)?;
-    // The label feature under the E that produced these corrections (CONNECTED.md §v5).
     let observed_target = state.shared.target_feature(target.byte)?;
     let tally = Tally::of(&trace, &credit)?;
-    super::connected_lane_apply::update_routes(state, store, &trace, credit.loss, options, rate)?;
-    step_shared(state, &credit, rate, &options)?;
+    let shared_r = rate * s;
+    super::connected_lane_apply::update_routes(
+        state,
+        store,
+        &trace,
+        credit.loss,
+        options,
+        shared_r,
+    )?;
+    step_shared(state, &credit, shared_r, &options)?;
     observe(
         state,
         &trace,
@@ -76,8 +85,6 @@ fn complete<S: TrainingSource>(
         &revisions,
         options,
     )?;
-    // Local lanes consume the newly updated E (fresh prefix inside `apply_tile_credit`) and step
-    // tiles at the scheduled `local_rate`; `rate` above drove routes, E and the bias.
     apply_tile_credit(
         state,
         store,
@@ -87,13 +94,16 @@ fn complete<S: TrainingSource>(
         credit.gradients,
         &observed_target,
         target.byte,
-        options,
+        tile_opts,
         threaded,
         replayed,
     )?;
     if let Some(replay) = options.replay {
-        let position = state.cursor.supervised_targets;
-        state.replay.admit(position, credit.loss, replay.capacity);
+        state.replay.admit(
+            state.cursor.supervised_targets,
+            credit.loss,
+            replay.capacity,
+        );
     }
     advance(state, source, &tally)?;
     Ok(credit.loss)
@@ -107,7 +117,7 @@ pub(super) fn forward<S: TrainingSource>(
     options: Options,
     revisions: &[u64; TILES],
 ) -> Result<(Vec<u8>, Prefix, Trace)> {
-    let bytes =
+    let (bytes, _) =
         super::connected_prefix_conv::slice_for_step(state, source.pending_prefix(&state.cursor)?);
     let prefix = super::connected_context::anchor_prefix(state, &bytes)?;
     // Sections change only at shared-wave ends, so this read uses completed waves' weights.
@@ -127,11 +137,9 @@ pub(super) fn forward<S: TrainingSource>(
     Ok((bytes, prefix, trace))
 }
 
-/// Per-anchor scalars recorded once the anchor advances.
 pub(super) struct Tally {
     pub loss: f32,
     output_rms: f32,
-    /// Mean and maximum raw visit RMS.
     visit: (f64, f64),
     knot_overflow: f64,
     route: super::connected_balance::Visit,
@@ -168,21 +176,9 @@ pub(super) fn step_shared(
     )?;
     state.counters.embedding_transitions += embedding.transitions as u64;
     state.counters.change_sum += restart::relative(&embedding);
-    if let Some(gradient) = &credit.bias_gradient {
-        connected_update::apply_bias(
-            &mut state.shared,
-            &mut state.bias_latent,
-            gradient,
-            rate,
-            options,
-        )?;
-    }
-    super::connected_context_gate::step(&mut state.gate, credit.gate_gradient, rate, options)?;
-    let conv_grad = credit.conv_gradient.as_deref();
-    super::connected_prefix_conv::step(&mut state.prefix_conv, conv_grad, rate, options)
+    super::connected_landmark::step_extras(state, credit, rate, options)
 }
 
-/// Advances the cursor and anchor count and folds the anchor into the counters and baseline.
 pub(super) fn advance<S: TrainingSource>(
     state: &mut State,
     source: &S,
@@ -247,12 +243,11 @@ fn apply_tile_credit(
                     true,
                 )
             } else {
-                // Non-persisted guard: one mean step per touched tile per anchor, replay or not.
                 let (before, tiles) = (state.counters.local_updates, gradients.tiles());
                 gradients.apply_with_trust(state, store, &options, false)?;
                 ensure!(
                     state.counters.local_updates - before <= tiles,
-                    "connected anchor stepped a tile more than once"
+                    "double tile step"
                 );
                 store.quiescent()
             }
@@ -260,7 +255,6 @@ fn apply_tile_credit(
     }
 }
 
-/// Fits every frame's observed correction, conditioned on the anchor's label feature `target`.
 pub(super) fn observe(
     state: &mut State,
     trace: &Trace,

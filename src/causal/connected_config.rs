@@ -94,25 +94,20 @@ pub(super) struct Options {
     pub visit_norm: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<super::connected_sections::SharedOptions>,
-    /// EXPERIMENT: older prefix rows add their position's detached routed state (CONNECTED.md).
     #[serde(skip_serializing_if = "super::connected_context::is_off")]
     pub context_rows: bool,
-    /// EXPERIMENT: learned scalar (init 0) scaling the buffered states in the rows (CONNECTED.md).
     #[serde(skip_serializing_if = "super::connected_context::is_off")]
     pub context_gate: bool,
-    /// EXPERIMENT: learned depthwise causal 3-lag conv over byte embeddings in prefix rows.
     #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
     pub prefix_conv: bool,
-    /// EXPERIMENT: widens `prefix_conv` to 8 dilated lags [1,2,3,4,6,8,12,16] (17-byte phrase).
     #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
     pub prefix_conv_wide: bool,
-    /// EXPERIMENT: RoPE relative attention scores; omits absolute sinusoidal positions from rows.
     #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
     pub rope: bool,
-    /// EXPERIMENT: word-boundary landmark pooling for older prefix rows (>128 bytes back).
     #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
     pub prefix_landmark: bool,
-    /// EXPERIMENT: adaptive training window curriculum (256 -> 512 -> full window); requires rope.
+    #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
+    pub log_spans: bool,
     #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
     pub window_curriculum: bool,
 }
@@ -157,6 +152,7 @@ impl Default for Options {
             prefix_conv_wide: false,
             rope: false,
             prefix_landmark: false,
+            log_spans: false,
             window_curriculum: false,
         }
     }

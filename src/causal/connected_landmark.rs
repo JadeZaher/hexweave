@@ -42,17 +42,78 @@ pub(super) fn spans(bytes: &[u8], recent: usize) -> Vec<(usize, usize)> {
     out
 }
 
-/// Continuous (analog) loss-adaptive suffix of `full` in `[128, full]`: `128 + (full - 128) * u^exp`,
-/// `exp` shifting smoothly from `2.5` (`baseline >= 4`) to `0.5` (`baseline -> 2`).
-pub(super) fn slice_for_step(state: &State, full: Vec<u8>) -> Vec<u8> {
+/// Steps the readout bias, context gate, and prefix conv masters for one anchor.
+pub(super) fn step_extras(
+    state: &mut State,
+    credit: &super::connected_anchor::Credit,
+    rate: f64,
+    options: &super::connected_config::Options,
+) -> anyhow::Result<()> {
+    if let Some(gradient) = &credit.bias_gradient {
+        super::connected_update::apply_bias(
+            &mut state.shared,
+            &mut state.bias_latent,
+            gradient,
+            rate,
+            options,
+        )?;
+    }
+    super::connected_context_gate::step(&mut state.gate, credit.gate_gradient, rate, options)?;
+    super::connected_prefix_conv::step(
+        &mut state.prefix_conv,
+        credit.conv_gradient.as_deref(),
+        rate,
+        options,
+    )
+}
+
+/// Context-scaled training signal `(active / full)^0.5` and tile options when `window_curriculum`
+/// is active.
+pub(super) fn scaled(
+    options: super::connected_config::Options,
+    active: usize,
+    full: usize,
+) -> (f64, super::connected_config::Options) {
+    if !options.window_curriculum {
+        return (1.0, options);
+    }
+    let s = (active as f64 / full.max(1) as f64).sqrt();
+    let tile_opts = super::connected_config::Options {
+        local_rate: options.local_rate * s,
+        ..options
+    };
+    (s, tile_opts)
+}
+
+/// Tierless log-scale spans walking backward from the newest byte: width grows smoothly as
+/// `max(1, dist / 16)` (letter -> word -> word-pair -> phrase -> sentence, ~95 rows for 4,095B).
+pub(super) fn log_spans(len: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::with_capacity(128);
+    let mut end = len;
+    while end > 0 {
+        let dist = len - end;
+        let width = (dist / 16).max(1);
+        let start = end.saturating_sub(width);
+        out.push((start, end));
+        end = start;
+    }
+    out.reverse();
+    out
+}
+
+/// Continuous (analog) loss-adaptive suffix of `full` in `[128, full]` plus its context-scaled
+/// training signal `(keep / full)^0.5` (1.0 when curriculum is off).
+pub(super) fn slice_for_step(state: &State, full: Vec<u8>) -> (Vec<u8>, f64) {
     if !state.options.window_curriculum || full.len() <= RECENT_BYTES {
-        return full;
+        return (full, 1.0);
     }
     let progress = ((4.0 - f64::from(state.baseline)) / 2.0).clamp(0.0, 1.0);
     let exponent = 2.5 - 2.0 * progress;
     let draw = (super::tuning::hash(state.seed, &[state.anchors, 0x5749_4e44]) >> 11) as f64
         / (1u64 << 53) as f64;
-    let keep = (RECENT_BYTES as f64 + (full.len() - RECENT_BYTES) as f64 * draw.powf(exponent))
-        .round() as usize;
-    full[full.len() - keep.min(full.len())..].to_vec()
+    let keep = ((RECENT_BYTES as f64 + (full.len() - RECENT_BYTES) as f64 * draw.powf(exponent))
+        .round() as usize)
+        .min(full.len());
+    let scale = (keep as f64 / full.len() as f64).sqrt();
+    (full[full.len() - keep..].to_vec(), scale)
 }

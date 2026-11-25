@@ -66,6 +66,9 @@ pub(super) struct Knobs {
     /// Word-boundary landmark pooling for older prefix rows (>128 bytes back).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub prefix_landmark: bool,
+    /// Tierless log-scale span pooling (`width = max(1, dist / 16)`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub log_spans: bool,
 }
 
 impl Knobs {
@@ -94,6 +97,7 @@ impl Knobs {
         visit_norm: true,
         rope: false,
         prefix_landmark: false,
+        log_spans: false,
     };
 
     /// Core path (causal-latent-v1): latent Adam on tiles and E, greedy routes, pinned forward.
@@ -183,6 +187,7 @@ pub(super) fn set_connected(options: &super::connected_config::Options) {
             visit_norm: options.visit_norm,
             rope: options.rope,
             prefix_landmark: options.prefix_landmark,
+            log_spans: options.log_spans,
             ..cell.get()
         })
     });
