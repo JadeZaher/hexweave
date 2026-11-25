@@ -136,8 +136,8 @@ impl Corpus {
             "empty corpus file"
         );
         ensure!(
-            (32..=1023).contains(&window),
-            "corpus window must be in 32..=1023"
+            (32..=4095).contains(&window),
+            "corpus window must be in 32..=4095"
         );
         let identity = DataIdentity {
             schema: "byte-corpus-v1".into(),
