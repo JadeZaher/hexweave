@@ -57,7 +57,6 @@ fn complete<S: TrainingSource>(
 ) -> Result<f32> {
     let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
     let (bytes, prefix, trace) = forward(state, store, source, options, &revisions)?;
-    // The target is unavailable to every route computation above this boundary.
     let target = source.anchor_target(&state.cursor)?;
     let mut credit = connected_anchor::gather(&state.shared, store, &prefix, &trace, target.byte)?;
     super::connected_sections_read::observe(state, store, &prefix, &trace, &mut credit)?;
@@ -108,7 +107,8 @@ pub(super) fn forward<S: TrainingSource>(
     options: Options,
     revisions: &[u64; TILES],
 ) -> Result<(Vec<u8>, Prefix, Trace)> {
-    let bytes = source.pending_prefix(&state.cursor)?;
+    let bytes =
+        super::connected_prefix_conv::slice_for_step(state, source.pending_prefix(&state.cursor)?);
     let prefix = super::connected_context::anchor_prefix(state, &bytes)?;
     // Sections change only at shared-wave ends, so this read uses completed waves' weights.
     let sections = state.sections.as_ref();

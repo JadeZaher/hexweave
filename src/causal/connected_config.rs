@@ -86,16 +86,12 @@ pub(super) struct Options {
     pub replay: Option<Replay>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart: Option<Restart>,
-    /// Visit-share balance of tile rate, training routes and memory (CONNECTED.md §Visit balance).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub balance: Option<super::connected_balance::Balance>,
-    /// Largest shared-revision lag a training memory read admits, 1..=64 (CONNECTED.md §Memory reach).
     #[serde(skip_serializing_if = "super::connected_reach::is_unit_lag")]
     pub memory_lag: u64,
-    /// Post-visit RMS normalization of the residual stream (CONNECTED.md §v4); default on.
     #[serde(skip_serializing_if = "is_true")]
     pub visit_norm: bool,
-    /// EXPERIMENT: pinned shared sections read at every route entry (CONNECTED.md §Shared sections).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<super::connected_sections::SharedOptions>,
     /// EXPERIMENT: older prefix rows add their position's detached routed state (CONNECTED.md).
@@ -116,6 +112,9 @@ pub(super) struct Options {
     /// EXPERIMENT: word-boundary landmark pooling for older prefix rows (>128 bytes back).
     #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
     pub prefix_landmark: bool,
+    /// EXPERIMENT: adaptive training window curriculum (256 -> 512 -> full window); requires rope.
+    #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
+    pub window_curriculum: bool,
 }
 
 fn is_true(value: &bool) -> bool {
@@ -158,6 +157,7 @@ impl Default for Options {
             prefix_conv_wide: false,
             rope: false,
             prefix_landmark: false,
+            window_curriculum: false,
         }
     }
 }

@@ -62,9 +62,27 @@ pub(super) fn landmark_spans(bytes: &[u8], recent: usize) -> Vec<(usize, usize)>
     spans
 }
 
+/// Continuous (analog) loss-adaptive suffix of `full` in `[128, full]`: `128 + (full - 128) * u^exp`,
+/// `exp` shifting smoothly from `2.5` (`baseline >= 4`) to `0.5` (`baseline -> 2`).
+pub(super) fn slice_for_step(state: &State, full: Vec<u8>) -> Vec<u8> {
+    if !state.options.window_curriculum || full.len() <= 128 {
+        return full;
+    }
+    let progress = ((4.0 - f64::from(state.baseline)) / 2.0).clamp(0.0, 1.0);
+    let exponent = 2.5 - 2.0 * progress;
+    let draw = (super::tuning::hash(state.seed, &[state.anchors, 0x5749_4e44]) >> 11) as f64
+        / (1u64 << 53) as f64;
+    let keep = (128.0 + (full.len() - 128) as f64 * draw.powf(exponent)).round() as usize;
+    full[full.len() - keep.min(full.len())..].to_vec()
+}
+
 /// Admission: `anchor_exact` only, and mutually exclusive with `context_rows` and `shared` so the
 /// pilot stays attributable. `prefix_conv_wide` and `prefix_landmark` require `prefix_conv`.
 pub(super) fn validate_options(options: &Options) -> Result<()> {
+    ensure!(
+        !options.window_curriculum || options.rope,
+        "connected window_curriculum requires rope"
+    );
     ensure!(
         !options.prefix_conv_wide || options.prefix_conv,
         "connected prefix_conv_wide requires prefix_conv"
