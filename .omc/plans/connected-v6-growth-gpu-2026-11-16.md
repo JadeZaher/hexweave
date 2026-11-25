@@ -270,6 +270,7 @@ compared at matched anchors against Arm B and the previous ratchet champion):
 | `v6.5` | `+ prefix_conv` (3-lag depthwise causal conv, 384 params) | 197,837 | 30.96 | 2.4128 | 2.3473 | 4.239 | **Keep** (`-0.432` vs. Arm B) |
 | `v6.6` | `+ prefix_conv + rope` (factored rotary attention, pure-content rows) | 169,015 | 26.13 | **2.3977** | **2.3165** | **3.875** | **Keep / Champion** (`-0.088` @ 169k vs. `v6.5`; `-0.364` 1st-letter) |
 | `v6.7` | `+ prefix_conv_wide` (8 dilated lags `[1,2,3,4,6,8,12,16]`) `+ rope` | 179,592 | 28.13 | 2.4102 | 2.3266 | — | **Drop** (`+0.013` vs. `v6.6`) |
+| `v6.8` | `+ prefix_conv + rope + prefix_landmark` (word-pooled >128B) | **197,976** | **30.12** | **2.3560** | **2.2954** | — | **Keep / New 2h Best** (lossless @ 169k, `+15%` faster, `-0.042` @ 2h) |
 
 - **`v6.4` (visit balance):** Reduced starved tiles (`<1%` visits) from 9 of 19 to 1 of 19 (min
   share 0.90%), yet held-out stayed level with Arm B (`3.013` vs. `2.999` matched). Proves the
