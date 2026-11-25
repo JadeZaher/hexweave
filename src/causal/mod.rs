@@ -27,6 +27,7 @@ mod connected_decode;
 mod connected_eval;
 mod connected_eval_config;
 mod connected_gain;
+mod connected_landmark;
 mod connected_lane_apply;
 mod connected_lanes;
 mod connected_plasticity;

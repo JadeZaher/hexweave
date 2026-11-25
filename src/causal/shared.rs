@@ -206,7 +206,6 @@ impl Shared {
         })
     }
 
-    /// Sum normalized prefix occurrences into the existing tied-readout gradient.
     pub fn add_prefix_gradient(
         &self,
         prefix: &Prefix,
@@ -217,8 +216,6 @@ impl Shared {
         Ok(())
     }
 
-    /// Sum normalized prefix occurrences into `gradient` and, when `prefix.conv_weights` is set,
-    /// return the exact depthwise causal conv gradient.
     pub fn add_prefix_gradient_with_conv(
         &self,
         prefix: &Prefix,
@@ -230,8 +227,12 @@ impl Shared {
             prefix.shared_version == self.version,
             "frozen prefix E version mismatch"
         );
+        let max_bytes = prefix
+            .landmark_spans
+            .as_ref()
+            .map_or(self.geometry.context, |_| 4096);
         ensure!(
-            (1..=self.geometry.context).contains(&prefix.bytes.len()),
+            (1..=max_bytes).contains(&prefix.bytes.len()),
             "invalid prefix state length"
         );
         let rows = prefix

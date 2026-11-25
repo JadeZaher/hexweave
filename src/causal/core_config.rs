@@ -138,9 +138,14 @@ impl Config {
         );
         ensure!(self.eval_spans >= 1, "eval_spans must be at least 1");
         if let Data::Corpus { window, .. } = &self.data {
+            let max_window = if self.connected.is_some_and(|o| o.prefix_landmark && o.rope) {
+                4095
+            } else {
+                1023
+            };
             ensure!(
-                (32..=1023).contains(window),
-                "corpus window must be in 32..=1023"
+                (32..=max_window).contains(window),
+                "corpus window must be in 32..={max_window}"
             );
         }
         Ok(())

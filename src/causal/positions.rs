@@ -4,7 +4,7 @@
 use anyhow::{ensure, Result};
 use std::sync::OnceLock;
 
-const MAX_DIST: usize = 1024;
+const MAX_DIST: usize = 4096;
 
 fn rope_table(width: usize) -> &'static [(f32, f32)] {
     static TABLE_16: OnceLock<Vec<(f32, f32)>> = OnceLock::new();

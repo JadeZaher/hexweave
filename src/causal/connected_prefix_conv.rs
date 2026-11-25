@@ -38,43 +38,9 @@ pub(super) fn offsets_for_len(weights_len: usize, width: usize) -> Result<&'stat
     }
 }
 
-/// Recent full-resolution byte suffix kept unpooled under `prefix_landmark`.
-const RECENT_BYTES: usize = 128;
-
-/// Partition `0..split` into word-boundary spans `(start, end)` (breaking after space/punctuation)
-/// and `split..len` into 1-byte spans.
-pub(super) fn landmark_spans(bytes: &[u8], recent: usize) -> Vec<(usize, usize)> {
-    let split = bytes.len().saturating_sub(recent);
-    let mut spans = Vec::with_capacity(split / 4 + bytes.len() - split + 1);
-    let mut start = 0;
-    for (i, &b) in bytes[..split].iter().enumerate() {
-        if b <= b' ' || b.is_ascii_punctuation() {
-            spans.push((start, i + 1));
-            start = i + 1;
-        }
-    }
-    if start < split {
-        spans.push((start, split));
-    }
-    for i in split..bytes.len() {
-        spans.push((i, i + 1));
-    }
-    spans
-}
-
-/// Continuous (analog) loss-adaptive suffix of `full` in `[128, full]`: `128 + (full - 128) * u^exp`,
-/// `exp` shifting smoothly from `2.5` (`baseline >= 4`) to `0.5` (`baseline -> 2`).
-pub(super) fn slice_for_step(state: &State, full: Vec<u8>) -> Vec<u8> {
-    if !state.options.window_curriculum || full.len() <= 128 {
-        return full;
-    }
-    let progress = ((4.0 - f64::from(state.baseline)) / 2.0).clamp(0.0, 1.0);
-    let exponent = 2.5 - 2.0 * progress;
-    let draw = (super::tuning::hash(state.seed, &[state.anchors, 0x5749_4e44]) >> 11) as f64
-        / (1u64 << 53) as f64;
-    let keep = (128.0 + (full.len() - 128) as f64 * draw.powf(exponent)).round() as usize;
-    full[full.len() - keep.min(full.len())..].to_vec()
-}
+pub(super) use super::connected_landmark::{
+    slice_for_step, spans as landmark_spans, MAX_LANDMARK_BYTES, RECENT_BYTES,
+};
 
 /// Admission: `anchor_exact` only, and mutually exclusive with `context_rows` and `shared` so the
 /// pilot stays attributable. `prefix_conv_wide` and `prefix_landmark` require `prefix_conv`.
@@ -168,8 +134,13 @@ pub(super) fn build_prefix(
     let d = shared.geometry.width;
     let lags = offsets_for_len(weights.len(), d)?;
     super::norm::vector(weights, lags.len() * d)?;
+    let max_bytes = if super::tuning::current().prefix_landmark {
+        MAX_LANDMARK_BYTES
+    } else {
+        shared.geometry.context
+    };
     ensure!(
-        (1..=shared.geometry.context).contains(&bytes.len()),
+        (1..=max_bytes).contains(&bytes.len()),
         "invalid visible prefix length"
     );
     let mut memory = Vec::with_capacity(bytes.len() * d);
