@@ -41,8 +41,13 @@ pub(super) fn reach(
     else {
         anyhow::bail!("context reach requires a corpus checkpoint");
     };
+    let max_ctx = if (options.prefix_landmark || options.log_spans) && options.rope {
+        super::super::connected_landmark::MAX_LANDMARK_BYTES
+    } else {
+        geometry.context
+    };
     ensure!(
-        (1..=geometry.context).contains(window),
+        (1..=max_ctx).contains(window),
         "context reach window exceeds context"
     );
     let mut scratch = io::Scratch::new()?;

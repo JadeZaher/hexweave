@@ -158,8 +158,13 @@ fn infer_snapshot(
         } => (root, manifest_sha256, *window),
         _ => anyhow::bail!("connected completion requires a corpus checkpoint"),
     };
+    let max_ctx = if (options.prefix_landmark || options.log_spans) && options.rope {
+        super::connected_landmark::MAX_LANDMARK_BYTES
+    } else {
+        geometry.context
+    };
     ensure!(
-        (1..=geometry.context).contains(&window),
+        (1..=max_ctx).contains(&window),
         "connected completion window exceeds context"
     );
     let identity = config.identity()?;
