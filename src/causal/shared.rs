@@ -230,7 +230,9 @@ impl Shared {
         let max_bytes = prefix
             .landmark_spans
             .as_ref()
-            .map_or(self.geometry.context, |_| 4096);
+            .map_or(self.geometry.context, |_| {
+                super::connected_landmark::MAX_LANDMARK_BYTES
+            });
         ensure!(
             (1..=max_bytes).contains(&prefix.bytes.len()),
             "invalid prefix state length"

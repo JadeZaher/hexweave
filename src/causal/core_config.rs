@@ -142,7 +142,7 @@ impl Config {
                 .connected
                 .is_some_and(|o| (o.prefix_landmark || o.log_spans) && o.rope)
             {
-                4095
+                16383
             } else {
                 1023
             };

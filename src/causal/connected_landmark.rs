@@ -6,8 +6,8 @@ use super::connected_state::State;
 pub(super) const RECENT_BYTES: usize = 128;
 /// Word-level landmark horizon behind the newest byte; older bytes pool by sentence boundary.
 const WORD_HORIZON: usize = 1024;
-/// Maximum raw byte window when hierarchical `prefix_landmark` is active.
-pub(super) const MAX_LANDMARK_BYTES: usize = 4096;
+/// Maximum raw byte window when hierarchical `prefix_landmark` or `log_spans` is active.
+pub(super) const MAX_LANDMARK_BYTES: usize = 16384;
 
 /// 3-tier hierarchical spans: sentence-pooled (`0..sent_end`), word-pooled (`sent_end..word_end`),
 /// and 1-byte (`word_end..len`).
