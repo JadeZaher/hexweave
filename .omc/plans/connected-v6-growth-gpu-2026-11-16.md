@@ -275,6 +275,7 @@ compared at matched anchors against Arm B and the previous ratchet champion):
 | `v6.9` | `v6.8` with `window: 1023` | 161,314 | 25.01 | 2.4212 | 2.3819 | — | **Drop** (level @ 161k: `2.421` vs. `2.417`; slower per hour) |
 | `v6.10` | `mixed-tiny-wiki` (`w1023`, `prefix_landmark`, analog `window_curriculum`, 4h) | 332,728 | 25.84 | 3.4454 *(3.6954 @ 300k)* | 3.3398 | — | Mixed-corpus 1K baseline |
 | `v6.12` | `mixed-tiny-wiki` (**`w4095`, tierless `log_spans`, context-scaled signal**, 4h) | 300,773 | 24.78 | **3.6151** *(@ 300k)* | **3.3027** | — | **Keep (`-0.080` @ 300k vs. `v6.10`, 4× context at ~same speed)** |
+| `v6.13` | `mixed-tiny-wiki` (`w16383`, tierless `log_spans`, context-scaled signal, 8h) | 347,784 | 16.49 | 3.6591 *(@ 300k; 8h: 3.4779)* | **3.2664** | — | **New Best Peak (`3.2664`)**; CPU prefix-build bound at 16K (`16.5 pos/s`) |
 
 - **`v6.4` (visit balance):** Reduced starved tiles (`<1%` visits) from 9 of 19 to 1 of 19 (min
   share 0.90%), yet held-out stayed level with Arm B (`3.013` vs. `2.999` matched). Proves the
