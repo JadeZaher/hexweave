@@ -19,10 +19,7 @@
 \usepackage{pgfplots}
 \pgfplotsset{compat=1.17}
 \usepackage[colorlinks=true,linkcolor=black!70!blue,citecolor=black!60!green,urlcolor=black!70!blue]{hyperref}
-\hypersetup{pdftitle={Training a Paged Language Model under a Fixed Memory Budget},pdfauthor={Jade Zaher}}
-
-% Values that depend on the long run still in progress (Section 5.4). Fill these in when it ends.
-\newcommand{\pending}[1]{\textcolor{red!75!black}{\fbox{\textsf{\footnotesize TODO: #1}}}}
+\hypersetup{pdftitle={Training a Paged Language Model under a Fixed Memory Budget},pdfauthor={Ahmed Zaher}}
 
 \newcommand{\bpb}{bits/byte}
 \captionsetup{font=small}
@@ -38,7 +35,7 @@
 
 \title{Training a Paged Language Model under a Fixed Memory Budget:\\
 Bounded-Residency, Per-Tile Continual Updates on a Desktop CPU}
-\author{Jade Zaher}
+\author{Ahmed Zaher}
 \date{November 2026 \\ {\small Working paper; one small corpus; a second seed for one recipe only.}}
 
 \begin{document}
@@ -899,9 +896,14 @@ on the bar).
 
 Measured: on language modelling (bar 0.02, floor 0.25, no inverse-square-root factor) it did not
 settle below the bar. Lifetime mean dials were 1.04--1.64 per tile in the pilot and 1.07--1.45 over 6
-hours, so in practice the law ran tiles somewhat above base rate with per-tile variation. Its lead
-over the constant-rate run at 200--400k anchors is not yet separated from that higher rate
-(Section~\ref{sec:confound}).
+hours, so in practice the law ran tiles somewhat above base rate with per-tile variation. A
+rate-matched constant control at $1.3\times$ base did not reproduce its lead over the $0.8\times$
+constant-rate run at 200--400k anchors, on one seed (Section~\ref{sec:confound}).
+The same pattern appeared outside this paper's setting: in a 25-hour packed-MXFP4 run on a later
+19-tile GPU branch (4,095-byte context, mixed stories and encyclopedia text, bar 0.02), per-tile dials
+stayed near 1.4, 1.8 and 2.4 (minimum, median, maximum) through 957,024 anchors, the median distance
+was 0.08 against the bar, and no tile reached the 0.25 floor at any logged row.
+% hexweave-gpu docs/HONEY-GROUPS.md section 1, facts 3-4 (run connected-mxfp4-25h-4k-logspans-lr001-19t-s7-20261127)
 
 \section{Earlier connected protocols}
 \label{sec:history}
@@ -989,11 +991,24 @@ and could run as one batched operation on a GPU. An earlier GPU prototype at sev
 \emph{slower} than the CPU (17.4 against 27.9 anchors/s), so this is a hypothesis for larger tile
 counts only.
 \end{enumerate}
+\noindent\textbf{Status (December 2026).} Items 1 and 3 have since been started on a separate GPU
+branch and are reported in a companion working paper; they do not change any result here. On that
+branch, in a stories-only 19-tile \emph{sweep} in which every anchor visits all 19 tiles, larger waves
+cost held-out loss at equal anchors (2.355~\bpb{} at wave 64 against 2.290 at wave 32; 2.625 at wave
+256 against 2.290), and two independent wave-32 gradient sums shared cosine of only about $+0.04$, with
+sign agreement 0.50--0.52. These measurements concern the all-tile sweep only; they do not test item
+3's premise of waves landing mostly on different tiles, and whether larger waves win at equal wall time
+is not settled.
+% hexweave-gpu docs/HONEY-GROUPS.md 23.7 (w64), 23.10 (wave 256), 23.11 (interference probe;
+% session 2026-12-02 confirms cosine about +0.04). Setting: stories corpus, 19 tiles, tile-order
+% sweep, rates x2, 98,304 anchors.
+% TODO owner: is this cross-reference to the companion paper wanted in Paper 1, or should Paper 1
+% stay frozen at its November state?
 
 \section{Reproducibility}
 \label{sec:repro}
 
-The source, configurations and run reports are in the Hexweave repository; every number in this paper
+The source, configurations and run reports are in the CPU-only \code{hexweave} repository; every number in this paper
 comes from the run reports there (the plotted series are exported in \code{paper/data/}). Training
 runs \code{hexweave train -{}-config <run.json>} under the owner script; samples are produced
 read-only from a named checkpoint (nucleus sampling~\citep{holtzman2019curious} with the last two flags):
@@ -1014,6 +1029,7 @@ build reproduction:   connected-fp32-v57-repro-s7-20261116
 second seed (s11):    connected-fp32-v57-adapt-cap3-s11-20261116
 second pilot round:   connected-fp32-v57-<arm>-s7-20261117
 constant rate, 6 h:   connected-fp32-v57-const-6h-s7-20261117
+const. 1.3x, 6 h:     connected-fp32-v57-const130-6h-s7-20261117
 Lambert, 6 h:         connected-fp32-v57-lambert-6h-s7-20261117
 corpus manifest:      2710d21277ed6e1817477ae6a61444ace674b7dc371a1ec3ea304a9e93575af8
 \end{verbatim}

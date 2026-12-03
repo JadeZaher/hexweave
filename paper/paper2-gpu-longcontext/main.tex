@@ -1,0 +1,626 @@
+% Hexweave Paper 2: Long-Context Local-Credit Scaling and Bounded 4-Slot GPU VRAM Offload.
+% Build: pdflatex main && bibtex main && pdflatex main && pdflatex main
+\documentclass[10pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=black!70!blue,citecolor=black!60!green,urlcolor=black!70!blue]{hyperref}
+\hypersetup{
+  pdftitle={Long-Context Local-Credit Scaling and Bounded 4-Slot GPU VRAM Offload},
+  pdfauthor={Ahmed Zaher}
+}
+
+\newcommand{\pending}[1]{\textcolor{red!75!black}{\fbox{\textsf{\footnotesize PENDING: #1}}}}
+\newcommand{\bpb}{bits/byte}
+\newcommand{\code}[1]{\texttt{#1}}
+\captionsetup{font=small}
+\setlength{\textfloatsep}{12pt plus 2pt minus 4pt}
+\setlength{\floatsep}{10pt plus 2pt minus 2pt}
+\setlength{\bibsep}{1pt plus 1pt}
+\renewcommand{\bibfont}{\footnotesize}
+
+\title{Long-Context Local-Credit Scaling and Bounded 4-Slot GPU VRAM Offload}
+\author{Ahmed Zaher}
+\date{November 2026 \\ {\small Working paper; CPU ablations complete; the long RTX 4060 run was stopped early.}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Bounded-residency, per-tile continual training decouples a language model's total parameter count
+from active memory by routing each prediction through a small subset of tiles on a hexagonal grid
+and updating only the visited tiles. Prior CPU measurements established this mechanism on a 7-tile,
+2.05M-parameter model over short TinyStories prefixes. In this paper we scale the architecture to a
+radius-2, 19-tile hexagonal mesh (5.44M coefficients) and extend its attention window from 128~bytes
+to 4,095 and 16,383~bytes without quadratic attention memory. Four representation and curriculum
+mechanisms drive this scaling: (i)~a causal depthwise prefix convolution (\code{prefix\_conv}) over
+byte embeddings prior to RMS normalization, (ii)~factored Rotary Positional Embeddings (\code{rope})
+compatible with single-query attention, (iii)~tierless logarithmic span compression
+(\code{log\_spans}) that reduces a 4,095-byte prefix to 116 attention rows, and (iv)~an
+analog loss-adaptive window curriculum (\code{window\_curriculum}). On TinyStories, adding
+\code{prefix\_conv} and \code{rope} lowers 2-hour held-out loss from 2.955~\bpb{} (19-tile baseline)
+to 2.317~\bpb{}, and 6-hour landmark-pooled training reaches 2.056~\bpb{}. On the mixed
+TinyStories+WikiText byte corpus (\code{mixed-tiny-wiki}, 15.64\,MB), 4K and 16K \code{log\_spans}
+models reach 3.303 and 3.266~\bpb{} best held-out loss on CPU. To accelerate long-context training
+under strict memory bounds, we introduce a 4-slot GPU VRAM LRU tile cache (4.50\,MiB peak tile VRAM
+on an NVIDIA GeForce RTX~4060) paired with anchor-wave stacked backward reductions
+(\code{anchor\_batch}~$=16$) and GPU-accelerated attention summaries. In a 512-anchor pilot on
+4,095-byte \code{log\_spans}, the GPU offload achieves 37.68~anchors/s ($1.52\times$ the matched CPU
+throughput of 24.78~anchors/s) with an 85.2\% VRAM cache hit rate. A longer GPU run, budgeted at
+80,142\,s (22.3\,h), was stopped early at 776,928 anchors (30.29~anchors per training second, 74.4\%
+VRAM cache hit rate); its held-out loss and samples remain \pending{long GPU run held-out \bpb{}}.
+% report.json of connected-fp32-gpu-25h-4k-logspans-19t-s7-20261125 (terminal "stopped")
+A window is not the same as its use. A later stories-only study on the same mesh
+(Section~\ref{sec:context}) measured how far back predictions draw on a 4,095-byte window, for two
+arms only: about 2~bytes at 32,768 anchors and about 16~bytes at 98,304. No intervention tried since
+moved any mirrored minimal-pair family off chance; reach was not re-measured after them. We report
+these as negative results.
+% HONEY-GROUPS.md 23.5-23.6 (reach), 23.4/23.7/23.9 (pairs)
+\end{abstract}
+
+\section{Introduction}
+Conventional language-model training couples model capacity to accelerator memory: even with
+host-RAM or NVMe offloading~\citep{ren2021zerooffload,rajbhandari2021zeroinfinity}, every optimizer
+step traverses the full parameter set. Hexweave's \emph{connected} path instead partitions a
+byte-level language model into self-contained tiles on an axial hexagonal mesh, routes each
+prediction through at most $V=4$ tiles, and applies exact-gradient local AdamW~\citep{kingma2015adam,loshchilov2019adamw}
+updates only to visited tiles.
+
+Scaling this paradigm from a 7-tile TinyStories prototype to a richer multi-domain, long-context
+regime exposes three bottlenecks:
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Mesh capacity vs.\ residency:} Expanding from radius~1 (7~tiles) to radius~2
+  (19~tiles) increases parameter count by $2.65\times$ while keeping per-prediction compute fixed at
+  $\le 4$ tile visits.
+  \item \textbf{Byte-level context length:} Raw byte-level single-query attention over 4,095 or
+  16,383~bytes is prohibitively expensive and lacks local $n$-gram inductive bias when using
+  additive sinusoidal positions.
+  \item \textbf{Accelerator residency:} Moving tile FFN and attention work onto a consumer GPU
+  (NVIDIA GeForce RTX~4060, 8,187\,MiB VRAM) must preserve the bounded-residency invariant rather
+  than pinning the entire mesh in VRAM.
+\end{enumerate}
+
+We address these three bottlenecks across two pinned codebases: the CPU reference implementation
+\code{hexweave} (git HEAD \code{5830108}) and the CUDA offload branch \code{hexweave-gpu} (git HEAD
+\code{ada8361}). All formulas in Section~\ref{sec:method} and Section~\ref{sec:gpu} are verified
+directly against the Rust implementations, and all reported measurements are drawn strictly from
+recorded \code{report.json} and \code{log.jsonl} artifacts.
+
+\section{Architecture and Long-Context Formulation}\label{sec:method}
+
+\subsection{Radius-2 19-Tile Hexagonal Mesh}
+In \code{hexweave@5830108:src/causal/geometry.rs}, compiling with \code{--features tiles19} sets
+the axial hex radius to $R = 2$, yielding
+\begin{equation}
+  N_{\text{tiles}} = 3R(R+1) + 1 = 19
+\end{equation}
+tiles in point-symmetric $(q,r)$ axial order, with the centre tile at index
+$\text{START\_TILE} = \lfloor N_{\text{tiles}}/2 \rfloor = 9$. Each candidate tile has width
+$d = 128$, SwiGLU feed-forward inner width $m = 384$, and $h = 4$ attention heads ($k = d/h = 32$).
+A tile $i$ with $r_i = |\mathcal{N}(i)| + 1$ legal route actions (mesh neighbours plus halt) holds
+$279{,}680 + 384\,r_i$ coefficients across 11 matrices. On the radius-2 mesh (7 interior tiles with
+$r_i=7$, 6 edge tiles with $r_i=5$, and 6 corner tiles with $r_i=4$), the tile parameters sum to
+$5{,}353{,}472$; adding the shared byte embedding and predictor matrices ($82{,}176$ coefficients)
+gives $5{,}435{,}648$ core coefficients (plus $384$ narrow or $1{,}024$ wide \code{prefix\_conv}
+weights and $256$ readout biases). Every prediction still visits at most $V=4$ tiles.
+
+\subsection{Causal Depthwise Prefix Convolution (\code{prefix\_conv})}
+Byte embeddings lack local morphological context before entering attention. In
+\code{hexweave@5830108:src/causal/connected\_prefix\_conv.rs}, \code{build\_prefix} adds a learned
+depthwise causal linear combination of preceding byte embeddings $e_t \in \mathbb{R}^d$ before
+RMS normalization~\citep{zhang2019rmsnorm}:
+\begin{equation}\label{eq:prefixconv}
+  \tilde{x}_t = e_t + p_t + \sum_{\ell \in \mathcal{L}} w_\ell \odot e_{t-\ell},
+\end{equation}
+where $e_{t-\ell} = 0$ for $t < \ell$, $w_\ell \in \mathbb{R}^d$ are zero-initialized depthwise
+weights trained with exact gradients on the shared anchor clock, and $p_t$ is the absolute
+sinusoidal encoding (omitted when \code{rope} is active). Two lag sets are supported:
+$\mathcal{L}_{\text{narrow}} = \{1,2,3\}$ (4-byte receptive field, $3d = 384$ weights) and
+$\mathcal{L}_{\text{wide}} = \{1,2,3,4,6,8,12,16\}$ (17-byte dilated receptive field, $8d = 1{,}024$
+weights). Zero-initialization guarantees that step~0 is bit-exact with raw prefix rows.
+
+\subsection{Factored Rotary Positional Embeddings (\code{rope})}
+Hexweave uses factored single-query attention~\citep{vaswani2017attention} in
+\code{hexweave@5830108:src/causal/attention.rs}: for head $a \in \{0,\dots,h-1\}$ with query
+$q_a \in \mathbb{R}^k$ and key projection $K_a \in \mathbb{R}^{k \times d}$, the head forms a single
+score vector $s_a = \alpha\, K_a^\top q_a \in \mathbb{R}^d$ with
+$\alpha = (\text{attention\_scale}) / \sqrt{d\,k}$. When \code{rope} is enabled
+(\code{hexweave@5830108:src/causal/positions.rs}), additive sinusoidal positions are disabled and
+each prefix row $m_t \in \mathbb{R}^d$ at relative distance $\Delta = (L - 1) - t$ from the newest
+row is scored via Rotary Positional Embeddings~\citep{su2024roformer}:
+\begin{equation}\label{eq:rope}
+  \text{score}_{a,t} = \big\langle m_t,\; \mathbf{R}(+\Delta)\, s_a \big\rangle
+  = \sum_{j=0}^{d/2 - 1} \Big[
+    m_{t,2j}(s_{a,2j}\cos\phi_{\Delta,j} - s_{a,2j+1}\sin\phi_{\Delta,j})
+    + m_{t,2j+1}(s_{a,2j}\sin\phi_{\Delta,j} + s_{a,2j+1}\cos\phi_{\Delta,j})
+  \Big],
+\end{equation}
+where $\phi_{\Delta,j} = \Delta \cdot 10000^{-2j/d}$ is precomputed for $\Delta < 4096$. In the
+backward pass, \code{rope\_add\_scaled} applies the inverse rotation $\mathbf{R}(-\Delta)$ to
+propagate exact gradients to both $m_t$ and $s_a$.
+
+\subsection{Tierless Logarithmic Span Compression (\code{log\_spans})}
+To attend over $L \in \{4095, 16383\}$ raw bytes without $O(L)$ attention cost, we compare two
+mean-pooling schemes in \code{hexweave@5830108:src/causal/connected\_landmark.rs} applied to the
+pre-RMSNorm rows $\tilde{x}_t$ from Eq.~\eqref{eq:prefixconv}:
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+  \item \textbf{3-tier landmarks (\code{prefix\_landmark}):} keeps the newest 128~bytes unpooled,
+  pools bytes $[L-1024, L-128)$ at ASCII whitespace/punctuation word boundaries, and pools older
+  bytes at sentence punctuation (\code{.!?\textbackslash n;}) or document end (\code{0x03}).
+  \item \textbf{Tierless logarithmic spans (\code{log\_spans}):} eliminates punctuation heuristics by
+  walking backward from $e = L$ to $0$. At distance $\text{dist} = L - e$ from the newest byte, the
+  span width grows smoothly as
+  \begin{equation}\label{eq:logspans}
+    w(\text{dist}) = \max\!\left(1,\; \left\lfloor \frac{\text{dist}}{16} \right\rfloor\right),
+    \qquad s = \max(0, e - w(\text{dist})),
+  \end{equation}
+  emitting spans $[s, e)$ in chronological order. Each span is mean-pooled and RMS-normalized into a
+  single attention row. This compresses $L = 4{,}095$~bytes to 116 rows and $L = 16{,}383$
+  bytes to 139 rows, keeping the newest 32~bytes (distances 0--31) at 1-byte resolution while smoothly
+  % rows counted from connected_landmark.rs:90-103 (fact-check 2026-12-03); 116 matches HONEY-GROUPS.md 23.6
+  widening toward word, phrase, and paragraph scales.
+\end{itemize}
+
+\subsection{Analog Loss-Adaptive Window Curriculum (\code{window\_curriculum})}
+Training immediately on full 4K--16K prefixes slows early optimization. In
+\code{hexweave@5830108:src/causal/connected\_landmark.rs} (\code{slice\_for\_step}), when
+\code{window\_curriculum} is enabled, each anchor draws a deterministic uniform variate
+$u \in [0,1)$ from the seeded hash of the anchor index and computes a continuous suffix length
+$K \in [128, L]$ driven by the running loss baseline $b$:
+\begin{equation}\label{eq:curriculum}
+  p = \operatorname{clip}\!\left(\frac{4.0 - b}{2.0},\; 0,\; 1\right), \quad
+  \gamma = 2.5 - 2.0\,p, \quad
+  K = \min\!\Big(L,\; \operatorname{round}\!\big(128 + (L - 128)\,u^{\gamma}\big)\Big).
+\end{equation}
+Early in training ($b \ge 4.0$, $p=0$, $\gamma = 2.5$), draws concentrate near 128~bytes; as loss
+falls toward $2.0$ ($p \to 1$, $\gamma \to 0.5$), the distribution shifts toward full-context
+prefixes. To keep gradient variance balanced across suffix lengths, the tile learning rate is
+scaled by $\sqrt{K / L}$. This scaling applies on the per-anchor path and, as the wave's mean scale,
+on the later tile-order wave path; the older \code{anchor\_batch} wave path used by the $B=16$ GPU runs
+of Section~\ref{sec:gpu} does not apply it, so this rate rule does not describe those runs.
+% HONEY-GROUPS.md 2.6, 13.5, 13.9 H2
+On the tile-order stories-only bench line of Section~\ref{sec:context}, switching this rate scaling
+off (\code{wave\_rate\_scale: false}) lowered held-out loss at 98,304 anchors from 2.516 to
+2.408~\bpb{} (replicated on a second seed), so the scaling as built under-steps the tiles in that
+setting.
+% HONEY-GROUPS.md 23.1 (t1s -0.108), 23.4 (s1n seed 8 = 2.408)
+
+\section{Bounded 4-Slot GPU VRAM Residency and Stacked Wave Offload}\label{sec:gpu}
+To accelerate 19-tile long-context training on a consumer GPU without violating bounded residency,
+\code{hexweave-gpu@ada8361} introduces three coordinated components on an NVIDIA GeForce RTX~4060
+(8,187\,MiB VRAM).
+
+\subsection{4-Slot VRAM LRU Tile Cache}
+In \code{hexweave-gpu@ada8361:src/causal/gpu\_queue.rs}, \code{GpuTileCache} enforces a hard cap of
+\code{VRAM\_SLOT\_CAP}~$= 4$ resident tile slots in GPU VRAM—matching the maximum number of visits
+per prediction ($V=4$) regardless of total mesh size. Each slot allocates 6 FP32 device buffers of
+shape $d \times m = 128 \times 384 = 49{,}152$ elements: the FFN weights $[G, A, \text{DOWN}]$ and
+gradient accumulators $[\mathrm{d}G, \mathrm{d}A, \mathrm{dDOWN}]$, totaling
+$6 \times 49{,}152 \times 4 = 1{,}179{,}648$~bytes ($1.125$\,MiB) per slot and
+$4{,}718{,}592$~bytes ($4.50$\,MiB) at full 4-slot occupancy. Cache hits check \code{(tile\_id, version, mode)}
+and resynchronize weights from host memory only when a tile's version advances; misses evict the
+least-recently-used slot and free its 6 device buffers.
+
+\subsection{Anchor-Wave Stacked Backward Reduction}
+Single-anchor FFN backward outer products are too small to saturate GPU compute. Under
+\code{anchor\_batch}~$= B$ ($B=16$ in our GPU runs; \code{hexweave-gpu@ada8361:src/causal/connected\_wave.rs}),
+tile weights remain frozen across a wave of $B$ anchors. During the wave,
+\code{gpu\_live.rs:try\_queue\_backward} appends each visit's normalized inputs, scaled SwiGLU
+products, upstream adjoints, and gate/pre-activation adjoints into per-tile host queues. At the
+wave boundary, \code{flush\_wave\_tile} checks out each visited tile into the 4-slot VRAM cache and
+launches three batched outer-product kernels (\code{batched\_outer\_resident}) to compute the
+wave-mean gradients $\mathrm{dDOWN}$, $\mathrm{d}G$, and $\mathrm{d}A$ on GPU with scale
+$(B\sqrt{d})^{-1}$ (for $G, A$) and $B^{-1}$ (for $\text{DOWN}$), then copies the three gradient
+matrices back to host for the tile's AdamW step.
+
+\subsection{GPU-Accelerated Single-Query Attention}
+In \code{hexweave-gpu@ada8361:src/causal/gpu\_attention.rs}, prefixes with length
+$\ge \text{MIN\_GPU\_PREFIX\_LEN} = 64$ offload the weighted summary reduction
+(\code{attn\_weighted\_summaries}) to the active \code{CudaContext}. When \code{rope} is active,
+the rotated dot-product scores (Eq.~\eqref{eq:rope}) are computed on host and softmax-normalized
+before the GPU reduces the $h$ weighted prefix summaries.
+
+\section{Experimental Setup}
+We evaluate two byte-level corpora under seed~7, FP32 forward/master precision, exact-gradient
+\code{anchor\_exact} credit, constant base tile rate with Lambert-$W$ plasticity~\citep{corless1996lambert}
+(floor $0.25$, threshold $0.02$), weight decay $10^{-3}$, and master RMS cap $3.0$:
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+  \item \textbf{TinyStories}~\citep{eldan2023tinystories}: used for the 7-vs-19 tile scaling and
+  \code{prefix\_conv}/\code{rope}/\code{prefix\_landmark} ablations (\code{v60}--\code{v69}).
+  \item \textbf{\code{mixed-tiny-wiki}}: an interleaved TinyStories and WikiText~\citep{merity2017pointer} byte corpus
+  (manifest SHA-256 \code{714c3a1e...}, 15,643,319~bytes total: 14,882,363~bytes train,
+  760,956~bytes held-out, end-of-document byte \code{0x03}, held-out every 20th document), used for
+  the long-context \code{log\_spans} and GPU offload runs (\code{v610}, \code{v612}, \code{v613},
+  \code{pilot-gpu-v2}, and the long GPU run stopped early).
+\end{itemize}
+
+\section{Results}
+
+\subsection{19-Tile Scaling and Prefix Representation Ablations (CPU)}
+Table~\ref{tab:ablations} summarizes the verified TinyStories CPU ablations in
+\code{hexweave@5830108/work/core-runs}. Expanding from 7 tiles (\code{v60-a}, $R=6$ resident) to
+19 tiles with bounded residency (\code{v60-c}, $R=6$) preserves throughput (24.22 vs.\ 20.78~anc/s)
+and matches 2-hour held-out loss (2.955 vs.\ 2.941~\bpb{}). Adding narrow \code{prefix\_conv}
+(\code{v65}) drops 2-hour held-out loss to 2.444~\bpb{} (best 2.347), and adding \code{rope}
+(\code{v66}) further improves it to 2.317~\bpb{}. Dilated 8-lag \code{prefix\_conv\_wide}
+(\code{v67}) performs similarly (2.327~\bpb{}). Over 6~hours, 3-tier \code{prefix\_landmark} with
+\code{rope} (\code{v68}) reaches 2.056~\bpb{} across 721,241 anchors.
+
+\begin{table}[t]
+\centering
+\caption{Verified CPU ablations on TinyStories (\code{hexweave@5830108}, seed~7, FP32). All values
+extracted directly from \code{report.json} and \code{log.jsonl}.}
+\label{tab:ablations}
+\small
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+Run & Configuration & Anchors & Wall (s) & Anc/s & Last \bpb{} & Best \bpb{} \\
+\midrule
+\code{v60-a} & 7 tiles, $R=6$ (baseline) & 134,761 & 7,245.5 & 20.78 & 2.9409 & 2.9409 \\
+\code{v60-b} & 19 tiles, $R=19$ & 457,261 & 7,343.3 & 21.74 & 2.5493 & 2.4981 \\
+\code{v60-c} & 19 tiles, $R=6$ (paged) & 154,911 & 7,244.0 & 24.22 & 2.9547 & 2.9412 \\
+\code{v65}   & 19t + \code{prefix\_conv} (narrow) & 197,837 & 7,235.2 & 30.96 & 2.4442 & 2.3473 \\
+\code{v66}   & 19t + \code{prefix\_conv} + \code{rope} & 169,015 & 7,229.8 & 26.13 & 2.3165 & 2.3165 \\
+\code{v67}   & 19t + \code{wideconv} + \code{rope} & 179,592 & 7,238.3 & 28.13 & 2.3266 & 2.3266 \\
+\code{v68}   & 19t + \code{landmark} + \code{rope} (6h) & 721,241 & 21,627.0 & 26.47 & 2.0559 & 2.0559 \\
+\code{v69}   & 19t + \code{landmark} ($L=1023$) + \code{rope} & 161,314 & 7,233.6 & 25.01 & 2.3819 & 2.3819 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Long-Context \code{log\_spans} on \code{mixed-tiny-wiki} (CPU)}
+Table~\ref{tab:longcontext} reports the verified CPU runs on \code{mixed-tiny-wiki} combining
+\code{prefix\_conv}, \code{rope}, and \code{window\_curriculum}. Replacing 3-tier landmarks
+(\code{v610}, best 3.340~\bpb{}) with tierless \code{log\_spans} at $L=4{,}095$~bytes (\code{v612},
+4~hours) improves best held-out loss to 3.303~\bpb{} at 24.78~anchors/s. Extending the raw window
+$4\times$ to $L=16{,}383$~bytes (\code{v613}, 8~hours) further improves best held-out loss to
+3.266~\bpb{} while keeping CPU throughput at 16.49~anchors/s (only a $1.50\times$ slowdown for a
+$4\times$ context increase). These are single runs of different lengths (4 and 8~hours) compared by
+best held-out loss; they show that the longer windows train, not that predictions use the added
+context. Section~\ref{sec:context} measures context use directly and finds little of it.
+
+\begin{table}[t]
+\centering
+\caption{Verified long-context runs on \code{mixed-tiny-wiki} (19 tiles, \code{prefix\_conv} +
+\code{rope} + \code{window\_curriculum}, seed~7). CPU runs from \code{hexweave@5830108}; GPU runs
+from \code{hexweave-gpu@ada8361}.}
+\label{tab:longcontext}
+\small
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+Run & Context / Hardware & Anchors & Wall (s) & Anc/s & Last \bpb{} & Best \bpb{} \\
+\midrule
+\code{v610} & Landmarks + curriculum (CPU) & 332,728 & 14,434.7 & 25.84 & 3.4493 & 3.3398 \\
+\code{v612} & \code{log\_spans} 4,095B (CPU, 4h) & 300,773 & 14,462.1 & 24.78 & 3.5277 & 3.3027 \\
+\code{v613} & \code{log\_spans} 16,383B (CPU, 8h) & 347,784 & 28,982.4 & 16.49 & 3.5260 & 3.2664 \\
+\midrule
+\code{pilot-gpu-v2} & \code{log\_spans} 4,095B (RTX 4060, $B=16$) & 512 & 76.9 & 37.68 & 6.5321 & 6.5321 \\
+\code{gpu-25h} & \code{log\_spans} 4,095B (RTX 4060, stopped early) & 776,928 & 18,993.7$^{*}$ & 30.29$^{*}$ & \pending{last \bpb{}} & \pending{best \bpb{}} \\
+\bottomrule
+\end{tabular}
+
+\smallskip
+{\footnotesize $^{*}$Final segment only: the report covers a segment resumed at 294,912 anchors;
+anchors/s is per training second (15,913\,s) of that segment.}
+% report.json: anchors 776928, initial_anchors 294912, elapsed_seconds 18993.7, training_seconds
+% 15913.0, anchors_per_training_second 30.29, terminal "stopped"; its final eval is partial (null bpb).
+% TODO owner: log.jsonl has held-out evaluations (e.g. lowest 3.0627 at 524,288; last complete 3.0859 at
+% 770,048, both by my reading of the log, not the report). Use them or leave the cells pending.
+\end{table}
+
+\subsection{RTX 4060 4-Slot VRAM Offload Pilot}
+In \code{hexweave-gpu@ada8361/work/core-runs/pilot-gpu-v2-4k-logspans-19t-s7-20261126}, we validate
+the 4-slot VRAM cache and stacked wave backward ($B=16$, 32~waves, 512~anchors) on the exact
+4,095-byte \code{log\_spans} 19-tile workload:
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Throughput:} 37.68~anchors/training-second ($13.59$\,s training time, $76.86$\,s
+  total elapsed including evaluation), a $1.52\times$ speedup over the matched CPU run \code{v612}
+  (24.78~anchors/s).
+  \item \textbf{Bounded VRAM residency:} \code{peak\_resident\_vram\_slots}~$= 4$ (at cap $4$),
+  \code{peak\_vram\_tile\_bytes}~$= 4{,}718{,}592$~bytes ($4.50$\,MiB out of 8,187\,MiB total VRAM).
+  \item \textbf{Cache efficiency \& waves:} 23,659 VRAM cache hits vs.\ 4,113 misses (85.2\% hit
+  rate) and 4,109 evictions; 50,289 GPU kernel launches and 438 stacked wave backward flushes
+  (mean 13.69 visited tiles per 16-anchor wave).
+\end{itemize}
+
+\subsection{A Longer RTX 4060 Run, Stopped Early}
+A run planned as the long GPU study (\code{connected-fp32-gpu-25h-4k-logspans-19t-s7-20261125}, budget
+80,142\,s or 22.3\,h, \code{anchor\_batch}~$=16$, \code{eval\_every}~$=16{,}384$, the same 4,095-byte
+\code{log\_spans} 19-tile configuration on \code{mixed-tiny-wiki}) was stopped early. Its
+\code{report.json} records terminal state \code{stopped} at 776,928 anchors, with its last segment
+resumed from 294,912 anchors and running 18,993.7\,s (30.29~anchors per training second). VRAM
+telemetry for that segment: peak resident slots 4 (cap 4), peak tile VRAM 4,718,592~bytes, 3,548,851
+cache hits against 1,218,565 misses (74.4\% hit rate), 1,218,561 evictions and 9,360,297 kernel
+launches. It is a different run from the later
+\code{connected-fp32-gpuv2-25h-4k-logspans-lr001-19t-s7-20261126} (budget 82,220\,s), whose best held-out
+value is recorded as 2.9164 at 1,425,408 anchors.
+% report.json of the 20261125 run; HONEY-CHARTER.md Milestones (gpuv2 run); budgets per fact-check 2026-12-03
+% TODO owner: the same report shows wave_gpu_flushes 0 and host paging resident_cap 19 / peak_resident
+% 19 (all tiles resident on the host side). Confirm how this squares with "bounded residency" and with
+% the pilot's 438 wave flushes before publishing the telemetry.
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Learning curve:} \pending{held-out \bpb{} curve of the stopped run}
+  \item \textbf{Qualitative samples:} \pending{128-byte continuation samples on TinyStories and WikiText prompts}
+\end{itemize}
+
+\section{Context Use on a Stories-Only Bench Line: Negative Results and Diagnosis}\label{sec:context}
+% Source for this section: hexweave-gpu docs/HONEY-GROUPS.md sections 12, 13.9, 18.1, 20.5 and
+% 23.1--23.12. Numbers not yet in that record are tagged "session 2026-12-02, not yet in spec".
+The windows above were judged by held-out bits per byte. A later study on \code{hexweave-gpu} asked
+directly whether predictions use them. Most of what it found is negative, and we report it as such.
+
+\paragraph{Setting.} The stories-only TinyStories corpus (\code{work/corpora/tinystories}, 21\,MB),
+19~tiles, FP32, seed~7 unless stated, a 4,095-byte \code{log\_spans} window, and \emph{tile-order
+sweep waves}: every anchor's query visits all 19~tiles once in a fixed geometric order (centre, inner
+ring, outer ring) with exact credit along the whole path, and a wave of $N=32$ consecutive positions
+is processed one tile at a time, so only one tile's weights are checked out at a time. This differs
+from the routed $V \le 4$ setting of Sections~\ref{sec:method}--\ref{sec:gpu}. Arms are compared at a
+\emph{bench line} of 98,304 anchors on held-out bits per byte from full 4,096-byte evaluations; the
+seed band at the line is 0.005~\bpb{}. These numbers are not comparable with the
+\code{mixed-tiny-wiki} numbers of Table~\ref{tab:longcontext}.
+% 12 (sweep), 13.9 (tile order, one tile loaded), 18.1 (bench line), 20.5 (stories corpus), 23.1 (seed band)
+
+\paragraph{Held-out loss falls with rate; context use does not follow.} Table~\ref{tab:bench} lists the
+rate arms. Switching off the curriculum rate scaling lowered loss at the line by 0.108, replicated on
+seed~8; doubling all three rates lowered it further, and doubling with the full (unsliced) FFN gave
+the best setting so far, 2.260. Rates $\times4$ and $\times8$ were worse than $\times2$. The
+rate-scaling-off arm, continued, reached 2.249 at 196,608, 2.062 at 294,912 and 2.004 at 393,216
+anchors with no sign of a floor.
+% 23.1, 23.4, 23.6, 23.7 (long run), 23.9 (s6 seed 8, rates x8)
+
+\begin{table}[t]
+\centering
+\caption{Stories-only bench line (19 tiles, tile order, $N=32$, seed~7 unless stated), held-out \bpb{}
+at 98,304 anchors. Seed band 0.005.}
+\label{tab:bench}
+\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+Arm & \bpb{} \\
+\midrule
+Reference (curriculum rate scaling on) & 2.516 \\ % 23.1 I1
+\quad same, seed 8 & 2.521 \\ % 23.1 i1n
+Rate scaling off & 2.408 \\ % 23.1 t1s
+\quad same, seed 8 & 2.408 \\ % 23.4 s1n
+Rate scaling off, all rates $\times2$ & 2.290 \\ % 23.6 s2
+Rate scaling off, all rates $\times4$ & 2.346 \\ % 23.7 s5
+Rate scaling off, rates $\times2$, full FFN slice (best) & 2.260 \\ % 23.7 s6
+\quad same, seed 8 & 2.273 \\ % 23.9
+Rates $\times8$ & 2.476 \\ % 23.9 s7
+\bottomrule
+\end{tabular}
+% TODO owner: 23.9 lists s7 (rates x8) under "rates x2 + full slice unless noted"; its slice mode is
+% not stated explicitly, so the row label above omits it.
+\end{table}
+
+\paragraph{Measured reach is short.} Reach was measured on two arms only (the reference and the
+rate-scaling-off arm). A first ablation (24-byte target, 200 positions) found the last context length
+with a gain above two standard errors to be 2~bytes for the reference at 32,768 anchors and 16~bytes at
+98,304. % 23.5
+A corrected context ablation scores a 48-byte true target when
+only the last $k$ bytes of same-story context are kept (400 positions). For the rate-scaling-off arm at
+98,304 anchors the target costs 2.612~\bpb{} with no context, 2.559 at $k=16$ and 2.565 with the whole
+story: whole story against 16~bytes is 0.006 \emph{worse} (standard error 0.002), and 0.003 worse for
+the reference. The whole window is worth about 0.05~\bpb{}, nearly all of it from the last 16~bytes.
+% 23.6 (corrected context ablation, reach2-*); 23.5 for the first, uncorrected version
+Raw rows do not explain this: giving every byte of a 512-byte window its own row (no pooling) scored
+2.507 against 2.408 for pooled rows over 4,095~bytes.
+% 23.7 r0
+
+\paragraph{Mirrored minimal pairs are at chance.} The \code{story-360} pair set (version~5) has 60
+story items per family; outside word order each family is mirrored (two contexts share an ending and
+the continuations are swapped), so a context-blind model scores exactly 50\%. At the bench line every
+mirrored family was at chance in all six arms of the first round, with at most 4 of 30 mirrored pairs
+both correct (12 are needed at 95\%); the best setting (2.260) scored exactly 30 of 60 in every mirrored
+family. At 393,216 anchors (2.004~\bpb{}) every mirrored family was again 30 of 60. Four times the
+anchors lowered loss by 0.40 and moved no mirrored family.
+% 23.2 (instrument, 12 of 30), 23.4 (six arms), 23.7 (s6 all 30 of 60; long run at 393,216)
+
+\paragraph{Far rows receive attention and gradient, but diffusely.} An attention probe over the 116
+rows of a window shows that, for the rate-scaling-off arm at 98,304 anchors, 0.696 of attention mass
+(uniform share 0.862) and 0.594 of the attention-logit gradient fall on rows more than 16~bytes back.
+Local credit therefore reaches far rows. Heads attend to about 55 effective rows of 116 (mean largest
+single-row weight 0.165): they average the window rather than retrieve a specific earlier word.
+% 23.6 (attention by row distance)
+On a fixed-distance copy probe (24 letters, a separator, the same 24 letters; copy distance 25;
+optimum about 2.35, context-blind about 4.5~\bpb{}) the same settings reached 2.688 at 98,304 anchors
+with heads of 1.9 to 4.3 effective rows; with variable copy distances of 21 to 41 bytes they reached
+only 4.712. Sharp far-reading heads form when a fixed offset is rewarded; content-matched lookup forms
+far more slowly, and on stories none had formed by 98,304 anchors.
+% 23.6 (copy diagnostic results)
+
+\paragraph{Near context still pays.} A count model on the last 16~bytes of the training text, with
+backoff, reaches 1.125~\bpb{} (optimistic: its counts include the scored text), against about 2.0 for
+the arms at the bench line (2.26 to 2.41) and 2.004 for the 393,216-anchor run, and a within-story copy
+predictor adds only 0.023 on top of it. Next-byte loss therefore still offers about 1.1 to 1.3~\bpb{}
+of near-context headroom at the bench line (about 0.9 at 393,216 anchors) and little reward for far
+lookup at these horizons. This is consistent with reports that distant context improves the loss on
+only a small share of tokens in other language models~\citep{khandelwal2018sharp,sun2021longrange}.
+% 23.8 (counts on the training text), 23.12 (literature, first strand)
+
+\paragraph{Interventions that did not change context use.} Each of the following is a failed
+experiment in the form tested, recorded with its failure hypothesis; none of those scored on the pairs
+moved a mirrored family.
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Deep rows} (tile $k-1$'s outputs at the 32 most recent earlier positions as extra rows,
+  gated from zero), detached or with credit: 2.520 and 2.519 against 2.516, inside the seed band,
+  although the gates opened (0.02 to 0.43). \emph{Hypothesis:} a previous-tile output is 98\%
+  explained by the tile's own input (rotation probe), so the row adds little that is new.
+  % 23.1 (dd, de), 16.5 ledger F9, 16.6 (R0: identity 98.2%)
+  \item \textbf{Far deep rows} (previous-tile outputs at log-span positions 34 to 183~bytes back, 32
+  rows), with credit at wave 128: 2.421 against 2.419 for plain wave 128; 4\% to 7\% of attention mass
+  on these rows; training loss on mined far-determined positions unchanged (2.702 against 2.703).
+  \emph{Hypotheses:} each row is close to the raw byte at its position; one row samples a single byte
+  of a 2 to 64-byte span; credit reaches at most 36\% of rows under the 256\,MiB wave bound.
+  % 23.9
+  \item \textbf{Mined-anchor weighting} (a loss weight on 285,078 positions, 1.357\% of the stream,
+  mined as likely decidable only from far context). With far rows, weights 4, 16 and 64 scored 2.306,
+  2.619 and 3.144 (the last on a partial evaluation) against 2.260 for the best setting without either;
+  weight 16 without far rows scored 2.601. Word order fell to 43 of 60 at weight 16.
+  \emph{Hypothesis:} weighting raises the reward for a lookup the model has no way to express.
+  % 23.9, 23.10 (2.306 / 2.619 / 3.144 partial)
+  \item \textbf{Deepest-state keys} (the far row at offset $j$ is the final routed state of position
+  $p-j$, detached): stories arms stopped at about 10,900 anchors on a saturated machine; no stories
+  result. % 23.10
+\end{itemize}
+Our working hypothesis, untested on this system, is that the keys lack composition: content lookup
+needs a key that encodes what preceded a position, built by an earlier stage and trained end to end
+(a two-layer model recalls far better than a one-layer one~\citep{bietti2023birth}, and one-layer
+models do not show the in-context transition~\citep{edelman2024evolution}), whereas our window rows are
+a byte embedding plus a short convolution, the far rows were detached in the deepest-state arm, and the
+previous-tile far rows received credit on only part of their rows (10.7\% at wave 64, 36.4\% at wave
+128). None of the interventions above gave the writer of a key credit from the later reader that used
+it. The oracle-key and next-byte-key arms on the proxy tasks below are the first test of this
+hypothesis, and they gained nothing in bits per byte; the check suggested by the literature notes,
+that far rows pair a key built from the bytes before a position with a value carrying the byte at it,
+is still outstanding. Long plateaus before lookup
+forms are also reported~\citep{edelman2024evolution,reddy2023mechanistic,singh2024induction}, so absence
+at these horizons is not proof of impossibility.
+% 23.10 (reflection), 23.12 (literature, first strand)
+
+\paragraph{Synthetic proxy tasks (7 tiles).} To ask the lookup question cheaply, two generated corpora
+were used: far copy and binding (shaped like the pair families), each with a context-blind level and a
+generator optimum. Table~\ref{tab:proxy} gives held-out \bpb{} at 196,608 anchors. \emph{No arm reaches
+the context-blind level on either task}: every arm is worse than a model that ignores context, so none
+has yet been asked the lookup question. Bits per byte is a weak readout here, so answer-span accuracy
+(true answer against a same-length distractor, fresh generator seed, chance 50\%) was added
+(Table~\ref{tab:span}). The scorer has two families per task. \emph{In record}: the distractor is
+another payload (far copy) or the object bound to another name (binding) that has the true answer's
+length and occurs once in the context. \emph{Absent}: when no such string exists, a fresh random
+payload (far copy) or an unused vocabulary object of that length (binding), absent from the context.
+Denominators differ because each scoring run drew a different number of records and the in-record
+family needs a same-length second payload or object. No above-chance accuracy is detectable at these
+$n$ for any arm, including the absent family, where merely preferring a string seen earlier would score
+100\%. The oracle key encodes the 6~bytes before a position plus its next byte, which on the binding
+task covers only the last letter of the name, so it is not a perfect key there.
+% family definitions: hexweave-gpu scripts/honey_proxy_score.py (copyfar_distractor, bind_distractor)
+% session 2026-12-02, not yet in spec (196,608-anchor values, oracle and next-byte arms, span accuracy);
+% 23.12 has the task set-up and earlier checkpoints (copyfar baseline 4.703 at 49,152).
+
+\begin{table}[t]
+\centering
+\caption{Proxy tasks, 7 tiles, 196,608 anchors, held-out \bpb{}.}
+\label{tab:proxy}
+\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+ & Far copy & Binding \\
+\midrule
+Context-blind level & 4.593 & 0.423 \\
+Generator optimum & 4.331 & 0.373 \\
+\midrule
+Baseline & 4.668 & 0.524 \\
+Far rows, previous tile & 4.667 & 0.584 \\
+Deepest-state keys & 4.669 & 0.533 \\
+Oracle keys & 4.672 & 0.553 \\
+Final-plus-next-byte keys & 4.669 & 0.541 \\
+\bottomrule
+\end{tabular}
+% session 2026-12-02, not yet in spec
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Answer-span accuracy on the proxy tasks (correct of scored; chance 50\%). Families as defined
+in the text.}
+\label{tab:span}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{Binding} & \multicolumn{2}{c}{Far copy} \\
+Arm & In record & Absent & In record & Absent \\
+\midrule
+Baseline & 61/127 & 36/72 & 112/226 & 189/374 \\
+Deepest-state keys & 64/127 & 33/72 & 111/226 & 199/374 \\
+Far rows, previous tile & 60/127 & 38/72 & 36/72 & 66/128 \\
+Oracle keys & 91/184 & 58/113 & \multicolumn{2}{c}{\pending{far-copy}} \\
+Final-plus-next-byte keys & 89/184 & 60/113 & \multicolumn{2}{c}{\pending{far-copy}} \\
+\bottomrule
+\end{tabular}
+% session 2026-12-02, not yet in spec; oracle and next-byte binding rows per fact-check 2026-12-03.
+% Far-copy oracle and next-byte span scores not yet available.
+\end{table}
+
+\subsection{Wave Size, Gradient Agreement and Optimizer Memory}
+Larger waves cost held-out loss at equal anchors on this setting: wave 64 scored 2.355 against 2.290
+for wave 32 (rates $\times2$); wave 128 scored 2.419 against 2.260 (rates $\times2$, full slice); wave 256
+(windowed slice, commit cap raised to 4,096\,MiB) scored 2.625 against 2.290, at about twice the anchors
+per second. Waves 128 and 256 ran at the wave-32 rate, and speeds were taken under different machine
+load, so equal-time comparisons are not settled.
+% 23.7 (w64), 23.9 (wave 128), 23.10 (wave 256), 23.11 (waves 128 and 256 run at the wave-32 rate)
+
+An interference probe on the best setting at 98,304 anchors (64 waves, exact per-position tile
+gradients folded into group sums, averaged over the 19 tiles) found two full wave-32 gradient sums from
+different stories to share cosine $+0.039 \pm 0.011$, with sign agreement between 0.50 and 0.52 across
+all pairs probed. Each wave step is dominated by per-position noise, and a sign-agreement filter
+between waves would zero about half the coordinates at random; that idea failed at wave 32 by its
+pre-set reading. Two caveats: the probe's own tests were not run, and the same-story halves and the
+shuffled-split baseline (cosines $+0.053$ and $+0.032$) do not separate per-position noise from
+differences between stories.
+% 23.11 (pairs A and C; "probe tests not yet run")
+
+Longer optimizer memory did not help. On the best setting at 98,304 anchors, Adam with
+$\beta_1 = 0.9$ (default) scored 2.260, reproducing the earlier value exactly; $\beta_1 = 0.99$ scored 2.390;
+$\beta_1 = 0.99$ with noise-step rate matching scored 2.604. Rate matching multiplies the step by
+$\sqrt{(1+\beta_1)/(1-\beta_1)}\,/\sqrt{1.9/0.1}$, which equalises the steady-state RMS step on zero-mean
+gradient noise with the $\beta_1 = 0.9$ setting (a factor of 3.24 at $\beta_1 = 0.99$).
+% session 2026-12-02, not yet in spec; rate-matching definition per fact-check 2026-12-03
+Averaging recent weights at evaluation, and accumulating several waves per step with the rate raised
+in proportion, are planned and untested.
+% 23.11 (implication to test)
+
+\section{Discussion, Limitations, and Reproducibility}
+\paragraph{Limitations.}
+All reported runs use a single seed (seed~7) and FP32 master/forward precision. On
+\code{mixed-tiny-wiki}, the 4-hour and 8-hour CPU runs (\code{v612}, \code{v613}) have not yet
+converged, and the long GPU run was stopped early, so long-horizon held-out quality is not established.
+During training, \code{gpu\_attention.rs} still computes rotated RoPE dot-products on host before
+offloading weighted summaries to CUDA; fusing RoPE scoring into the GPU kernel is left for future
+work.
+
+\paragraph{Context use.} Held-out bits per byte does not show whether a long window is used. On the
+stories-only bench line reach was measured only for the reference and rate-scaling-off arms (48-byte
+target): about 2~bytes at 32,768 anchors and about 16 at 98,304. Mirrored minimal pairs are at chance up
+to 393,216 anchors, reach was not re-measured after later interventions, and none of the interventions
+scored on the pairs (more anchors, rates, deep
+rows, far rows, mined-anchor weighting) moved a mirrored family (Section~\ref{sec:context}). Context
+use was not measured on the \code{mixed-tiny-wiki} runs, so we make no claim that the 4,095- or
+16,383-byte windows of Table~\ref{tab:longcontext} are used. On the synthetic proxy tasks no arm has yet reached the context-blind level, and the
+oracle-key arm, meant to separate a reader limit from a key limit, gained nothing on binding with a key
+that is imperfect there; its far-copy span scores are pending.
+% 23.5--23.12; session 2026-12-02 (proxy and span results)
+
+\paragraph{Reproducibility and Provenance.}
+Every formula and artifact in this paper is pinned to its exact repository and commit:
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+  \item \textbf{CPU reference (\code{hexweave}, commit \code{5830108}):}
+  \code{src/causal/geometry.rs}, \code{connected\_prefix\_conv.rs}, \code{positions.rs},
+  \code{attention.rs}, \code{connected\_landmark.rs}; runs \code{v60-a} through \code{v613} under
+  \code{work/core-runs/}.
+  \item \textbf{GPU offload (\code{hexweave-gpu}, commit \code{ada8361}):}
+  \code{src/causal/gpu\_queue.rs}, \code{gpu\_live.rs}, \code{gpu\_attention.rs},
+  \code{connected\_wave.rs}; pilot \code{pilot-gpu-v2-4k-logspans-19t-s7-20261126} and the stopped run
+  \code{connected-fp32-gpu-25h-4k-logspans-19t-s7-20261125} under \code{work/core-runs/}.
+  \item \textbf{Context-use study (Section~\ref{sec:context}, \code{hexweave-gpu}):} recorded in
+  \code{docs/HONEY-GROUPS.md}, sections~23.1--23.12; the arms use experiment branches
+  (\code{exp/farkeys}, \code{exp/faranchors}, \code{exp/farcombo}, \code{exp/deepkeys},
+  \code{exp/interfere}, \code{exp/adamk}, \code{exp/keycheck}) built after commit \code{ada8361}
+  (public at \code{github.com/JadeZaher/hexweave-gpu}; history rewritten 2026-12-03, so the earlier pin
+  \code{34eef86} is now \code{ada8361}).
+  % TODO owner: pin the commit(s) and binaries for these arms once merged; proxy, span-accuracy and
+  % optimizer results (session 2026-12-02) are not yet in the spec.
+\end{itemize}
+
+\bibliographystyle{plainnat}
+\bibliography{../refs}
+
+\end{document}

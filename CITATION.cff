@@ -4,7 +4,7 @@ title: "Hexweave: bounded-residency training of a hex-routed byte-level language
 type: software
 authors:
   - family-names: Zaher
-    given-names: Jade
+    given-names: Ahmed
 repository-code: "https://github.com/JadeZaher/hexweave"
 license: Apache-2.0
 date-released: 2026-11-16
