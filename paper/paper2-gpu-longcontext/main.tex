@@ -501,7 +501,14 @@ Denominators differ because each scoring run drew a different number of records 
 family needs a same-length second payload or object. No above-chance accuracy is detectable at these
 $n$ for any arm, including the absent family, where merely preferring a string seen earlier would score
 100\%. The oracle key encodes the 6~bytes before a position plus its next byte, which on the binding
-task covers only the last letter of the name, so it is not a perfect key there.
+task covers only the last letter of the name, so it is not a perfect key there. \emph{The far-row arms
+are not a valid test of lookup.} With 32 far rows, each row is a single position at a fixed offset
+(34 to 183 bytes back, thinning from every second byte to about every tenth), while the answers'
+sources lie roughly 40 to 250 bytes back; by a hand derivation from the offset table and the
+generators (not a simulation), only about 13--15\% of answers have their source on any row, so
+perfect use would reach about 56\% in-record accuracy. The oracle key is matched all or nothing on a
+hash of the preceding bytes and cannot match on binding. These rows therefore neither show nor rule
+out a limit in the reader.
 % family definitions: hexweave-gpu scripts/honey_proxy_score.py (copyfar_distractor, bind_distractor)
 % session 2026-12-02, not yet in spec (196,608-anchor values, oracle and next-byte arms, span accuracy);
 % 23.12 has the task set-up and earlier checkpoints (copyfar baseline 4.703 at 49,152).
@@ -542,12 +549,12 @@ Arm & In record & Absent & In record & Absent \\
 Baseline & 61/127 & 36/72 & 112/226 & 189/374 \\
 Deepest-state keys & 64/127 & 33/72 & 111/226 & 199/374 \\
 Far rows, previous tile & 60/127 & 38/72 & 36/72 & 66/128 \\
-Oracle keys & 91/184 & 58/113 & \multicolumn{2}{c}{\pending{far-copy}} \\
-Final-plus-next-byte keys & 89/184 & 60/113 & \multicolumn{2}{c}{\pending{far-copy}} \\
+Oracle keys & 91/184 & 58/113 & 107/226 & 189/374 \\
+Final-plus-next-byte keys & 89/184 & 60/113 & 107/226 & 196/374 \\
 \bottomrule
 \end{tabular}
 % session 2026-12-02, not yet in spec; oracle and next-byte binding rows per fact-check 2026-12-03.
-% Far-copy oracle and next-byte span scores not yet available.
+% Far-copy oracle and next-byte span scores and the coverage caveat: hexweave-gpu spec 23.13 (correction 2026-12-03).
 \end{table}
 
 \subsection{Wave Size, Gradient Agreement and Optimizer Memory}
@@ -595,8 +602,9 @@ scored on the pairs (more anchors, rates, deep
 rows, far rows, mined-anchor weighting) moved a mirrored family (Section~\ref{sec:context}). Context
 use was not measured on the \code{mixed-tiny-wiki} runs, so we make no claim that the 4,095- or
 16,383-byte windows of Table~\ref{tab:longcontext} are used. On the synthetic proxy tasks no arm has yet reached the context-blind level, and the
-oracle-key arm, meant to separate a reader limit from a key limit, gained nothing on binding with a key
-that is imperfect there; its far-copy span scores are pending.
+oracle-key arm, meant to separate a reader limit from a key limit, was at chance on both tasks, but far
+rows covered only about 13--15\% of the answers' sources and the key could not match on binding, so it
+does not separate the two.
 % 23.5--23.12; session 2026-12-02 (proxy and span results)
 
 \paragraph{Reproducibility and Provenance.}
