@@ -57,7 +57,7 @@ inverse-square-root rate decay plateaued between the byte bigram and unigram lev
 and visit-frequency eviction left the learning curve unchanged and cut bytes written by about 75$\times$
 in 30-minute pilots. Replacing the global decay with per-tile warm restarts triggered by accumulated
 parameter change produced a run whose windowed held-out mean fell to 2.65~\bpb{} at 1.0--1.2M training
-positions, below the matched-exposure bigram (3.31), with about 50\,MB peak working set; it ended at
+positions, below the matched-exposure bigram (3.31; fitted to 625k bytes), with about 50\,MB peak working set; it ended at
 its 24-hour budget after 1,691,199 positions with a last evaluation of 2.563 (best 2.476) and about
 11\,GB written. A 6-hour run with a constant tile rate, no restarts and no forgetting matched or
 slightly beat it in every completed 100k-position window up to 500k, so at this scale and horizon the
@@ -210,8 +210,9 @@ and reversals). We make no claim about ternary kernels or ternary quality
 All runs use \emph{windowed FFN slicing}: on each visit a deterministic hash of the tile identity and
 coarse signatures of its input, history and prefix tail selects a circular window of 192, 288 or
 336 of the 384 FFN channels; the other channels are zeroed and the DOWN projection is rescaled by
-$1/\sqrt{m_{\text{active}}}$. In the 30-minute pilots that introduced it this beat the full FFN from
-24,576 anchors onward (3.715 against 3.759~\bpb{} at 24,576). That is one pilot pair on one seed.
+$1/\sqrt{m_{\text{active}}}$. In the 30-minute pilots that introduced it it was not worse than the
+full FFN from 24,576 anchors onward (3.715 against 3.759~\bpb{} at 24,576, within evaluation noise).
+That is one pilot pair on one seed.
 
 \subsection{Credit and updates}
 \label{sec:credit}
@@ -899,11 +900,6 @@ settle below the bar. Lifetime mean dials were 1.04--1.64 per tile in the pilot 
 hours, so in practice the law ran tiles somewhat above base rate with per-tile variation. A
 rate-matched constant control at $1.3\times$ base did not reproduce its lead over the $0.8\times$
 constant-rate run at 200--400k anchors, on one seed (Section~\ref{sec:confound}).
-The same pattern appeared outside this paper's setting: in a 25-hour packed-MXFP4 run on a later
-19-tile GPU branch (4,095-byte context, mixed stories and encyclopedia text, bar 0.02), per-tile dials
-stayed near 1.4, 1.8 and 2.4 (minimum, median, maximum) through 957,024 anchors, the median distance
-was 0.08 against the bar, and no tile reached the 0.25 floor at any logged row.
-% hexweave-gpu docs/HONEY-GROUPS.md section 1, facts 3-4 (run connected-mxfp4-25h-4k-logspans-lr001-19t-s7-20261127)
 
 \section{Earlier connected protocols}
 \label{sec:history}
@@ -963,7 +959,7 @@ evaluations; most comparisons are 30-minute pilots or single long runs with one 
 \item \textbf{Throughput.} About 20--25 anchors/s on a shared desktop that varied 20--29 anchors/s for
 identical work. The reference path ran 52--92 anchors/s with batching. The connected path is slower
 per byte and has not been optimised for speed; we make no throughput claim beyond these measurements.
-\item \textbf{Quality.} The best connected readings remain above a byte trigram fitted to a similar
+\item \textbf{Quality.} The best connected readings remain at or above a byte trigram fitted to a similar
 number of bytes and far above a 5-gram. Samples are fluent-looking fragments, not coherent stories.
 \item \textbf{Routing balance.} Tile exposure is skewed (2.12M to 127k visits in the 24-hour run,
 786k to 23k at constant rate; 93\% of visits on two tiles without history input), and which tiles
@@ -991,19 +987,8 @@ and could run as one batched operation on a GPU. An earlier GPU prototype at sev
 \emph{slower} than the CPU (17.4 against 27.9 anchors/s), so this is a hypothesis for larger tile
 counts only.
 \end{enumerate}
-\noindent\textbf{Status (December 2026).} Items 1 and 3 have since been started on a separate GPU
-branch and are reported in a companion working paper; they do not change any result here. On that
-branch, in a stories-only 19-tile \emph{sweep} in which every anchor visits all 19 tiles, larger waves
-cost held-out loss at equal anchors (2.355~\bpb{} at wave 64 against 2.290 at wave 32; 2.625 at wave
-256 against 2.290), and two independent wave-32 gradient sums shared cosine of only about $+0.04$, with
-sign agreement 0.50--0.52. These measurements concern the all-tile sweep only; they do not test item
-3's premise of waves landing mostly on different tiles, and whether larger waves win at equal wall time
-is not settled.
-% hexweave-gpu docs/HONEY-GROUPS.md 23.7 (w64), 23.10 (wave 256), 23.11 (interference probe;
-% session 2026-12-02 confirms cosine about +0.04). Setting: stories corpus, 19 tiles, tile-order
-% sweep, rates x2, 98,304 anchors.
-% TODO owner: is this cross-reference to the companion paper wanted in Paper 1, or should Paper 1
-% stay frozen at its November state?
+\noindent Later work on items 1 and 3, on a separate GPU branch, is reported in the companion GPU
+long-context paper (\texttt{paper2-gpu-longcontext}); this paper is frozen at its November 2026 state.
 
 \section{Reproducibility}
 \label{sec:repro}
