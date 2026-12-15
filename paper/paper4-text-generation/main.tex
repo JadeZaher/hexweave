@@ -1,0 +1,159 @@
+% Hexweave Paper 4: text generation and cue use in a small byte-level model at 1,000 and 40,000 steps.
+% Build: pdflatex main (no bibliography).
+\documentclass[10pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage[colorlinks=true,linkcolor=black!70!blue,citecolor=black!60!green,urlcolor=black!70!blue]{hyperref}
+\hypersetup{
+  pdftitle={Text Generation and Cue Use in a Small Byte-Level Model at 1,000 and 40,000 Steps},
+  pdfauthor={Ahmed Zaher}
+}
+
+\newcommand{\bpb}{bits/byte}
+\newcommand{\code}[1]{\texttt{#1}}
+\captionsetup{font=small}
+
+\title{Text Generation and Cue Use in a Small Byte-Level Model\\
+at 1,000 and 40,000 Steps}
+\author{Ahmed Zaher}
+\date{December 2026 \\ {\small Working paper. Measured runs only; a queued comparison is listed as pending.}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A small byte-level transformer in the \code{honey-world} repository had previously been trained on story
+text for 1,000 steps, which took about one minute on a commodity GPU. At that length it reached 2.08
+bits per byte on held-out text and wrote short word sequences that repeat. We trained the same model,
+data order apart from the seed, for 40,000 steps (about 66 minutes with two runs sharing the GPU) in
+three arms: a plain next-byte loss on paired story text, the same loss on unpaired text as a control,
+and the plain loss plus a latent step-prediction loss (StepJEPA). All six runs reach 1.06--1.07 bits
+per byte and write grammatical story sentences that keep a named character across sentences. On a
+cue-gap probe, the cue effect for pronouns rises from about zero at 1,000 steps to +1.5 to +1.9 bits
+at 48 bytes at 40,000 steps on both seeds, and the unpaired control matches the paired runs. The gain
+therefore comes from longer exposure and not from the pairing of cue and target in training. The
+step-prediction loss gives no consistent change in text loss or in cue effect.
+\end{abstract}
+
+\section{Setup}
+
+\textbf{Model.} Byte-level causal transformer: 6 layers, model width 256, 4 heads, window of 256
+bytes, output head tied to the byte embedding (257 rows). Loss is next-byte cross entropy, with an
+optional StepJEPA term (cosine distance between a latent step and a stop-gradient target encoder,
+weight 0.5) in the third arm.
+
+\textbf{Data.} The \code{flower-cross} corpus: 27.0 MB of training text with a 2\% held-out tail. The
+control arm uses the \code{flower-cross-unpaired} corpus, in which cue and target are shuffled. Each
+run samples random windows (batch 16), so 40,000 steps is $40{,}000 \times 16 \times 256 = 163.8$ MB
+of training text.
+
+\textbf{Training.} AdamW, learning rate $6\times10^{-4}$ held constant, weight decay 0.01, seeds 7
+and 11. Every run reports held-out bits per byte, a cue-gap probe and greedy and nucleus continuations
+of four fixed prompts.
+
+\textbf{Cue-gap probe.} Mirrored twins share a context and differ only in a cue word (a name before a
+pronoun, or an animal noun before its action). The cue effect is the mean margin, in bits, between
+the correct and the incorrect continuation across both twins; 60 pairs per gap cell. A positive
+margin in both twins of a pair counts as ``both right''.
+
+\section{Results}
+
+Table~\ref{tab:runs} gives held-out loss and cue effects. Each cell is seed 7 / seed 11.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lcccc}
+\toprule
+Arm & Dev bits/byte & Pronoun effect & Pronoun, 128 bytes & Animal effect \\
+ & & at 48 bytes & & at 48 bytes \\
+\midrule
+Plain, paired text      & 1.063 / 1.062 & $+1.89$ / $+1.48$ & $+1.29$ / $+0.50$ & $+0.75$ / $+1.03$ \\
+Plain, unpaired (ctrl) & 1.069 / 1.068 & $+1.93$ / $+1.85$ & $+1.23$ / $+1.06$ & $+0.74$ / $+0.53$ \\
+StepJEPA + plain, paired & 1.062 / 1.069 & $+0.92$ / $+2.77$ & $+0.58$ / $+2.19$ & $+0.78$ / $+1.10$ \\
+\bottomrule
+\end{tabular}
+\caption{Six runs at 40,000 steps. Cue effects in bits. Standard errors are 0.09 to 0.24 bits. The
+plain paired model at 1,000 steps gives 2.083 bits/byte and pronoun effects of $+0.02$ and $+0.06$
+bits at 48 and 128 bytes (seed 7).}
+\label{tab:runs}
+\end{table}
+
+\textbf{Text quality.} Dev bits per byte fell from 2.08 at 1,000 steps to 1.06 at 40,000 steps in all
+three arms. Verbatim greedy continuations of the prompt ``Once upon a time'', seed 7:
+
+\begin{quote}\small
+\textbf{Plain, paired:} ``\ldots there was a little boy named Tim. Tim loved to play with his toy
+cars. One day, he saw a big tree with a hole in it. Tim wanted to climb the tree, but he was too
+small.'''
+
+\textbf{Plain, unpaired:} ``\ldots there was a little boy named Tim. Tim loved to play with his toy
+cars. One day, he saw a big box in the park. He wanted to see what was inside.''
+
+\textbf{StepJEPA + plain:} ``\ldots there was a little boy named Tim. Tim loved to play with his toy
+cars. He would run and jump and catch the cars. One day, Tim saw a big box on the table. He wanted
+to play with it, but he was too sm\ldots''
+\end{quote}
+
+The passages are grammatical and keep a named character across sentences. They are also formulaic
+(several prompts lead to ``a big tree'' and ``too small''), repeat phrases within a passage and do not
+reach an ending.
+
+\textbf{Cue use.} The pronoun cue effect is positive at every gap from 4 to 128 bytes on both seeds in
+all three arms. The unpaired control gives the same effect as the paired runs at 48 bytes ($+1.93$
+against $+1.89$ on seed 7; $+1.85$ against $+1.48$ on seed 11) and at 128 bytes. Pairing cue and
+target in the training text therefore does not raise the effect at this training length; the rise
+from 1,000 steps is an exposure effect. This repeats a result obtained on a different model at
+393k anchors (the \code{honey-mix20-unpaired-393k} run in \code{EXPERIMENTS-2026-12.md}).
+
+\textbf{StepJEPA.} The two seeds disagree in direction against the plain paired model (lower at 48 and
+128 bytes on seed 7, higher on seed 11). With two seeds and a seed spread of about one bit, there is
+no effect to claim.
+
+\textbf{Geometry.} We measured how spread the final hidden state is across 256 held-out windows
+with the excitation score of Sun et al. (arXiv 2611.21596, equation 3; 0 to 1) and its effective
+rank. The score rises from 0.26 at 1,000 steps to 0.53 at 40,000 steps, with effective rank from about
+24 to 61--67 of 256. It is the same for the paired and unpaired plain models (0.52--0.54) and lower in
+the StepJEPA runs (0.43) at equal effective rank. Because the cue effect is equal for paired and
+unpaired runs with equal spread, this comparison gives no support to spread of representation as an
+explanation of cue use.
+
+\section{Earlier models, for comparison}
+
+\textbf{Symbol arms.} Arms 16 to 21 of the same repository are symbol-binding tasks, not text models,
+and are at chance on two seeds. Arms 20 and 21 were made to use a second latent step by barring the
+readout from the first; halting then rose to at least two steps and binding stayed at chance.
+
+\textbf{hexweave-gpu, flower corpus, 393k anchors.} This is a different model trained for 3.2 GPU-hours.
+It reaches 1.97 bits per byte and writes short story sentences that repeat within about 200 bytes.
+We have not checked that it is scored on the same held-out text as the runs above, so the two bits
+per byte figures are not compared here.
+
+\section{Limits and pending work}
+
+\begin{itemize}[leftmargin=1.4em]
+\item Two seeds per arm. The seed spread of the pronoun effect is about one bit at 48 and 128 bytes.
+\item Held-out text is a tail of the same corpus. No external evaluation set was used.
+\item Text quality is judged from greedy and nucleus samples of four prompts. There is no
+perplexity-free rating of coherence beyond reading the samples.
+\item The 1.97 bits per byte of the hexweave-gpu model is not compared with Table~\ref{tab:runs}.
+\item Pending: three hexweave-gpu runs on the flower corpus at 786k anchors (paired, seeds 7 and 11;
+  unpaired control, seed 7). They were training or queued when this paper was written and no result
+  from them is reported.
+\end{itemize}
+
+\section*{Data and code}
+Runs and records are in the \code{honey-world} repository (\code{work/runs/text40k\_*}/report.json
+for the runs in Table~\ref{tab:runs}; \code{findings/EXPERIMENTS-2026-12.md} for the dated record,
+including corrections to earlier statements). The 786k runs are in the \code{hexweave-gpu} repository.
+
+\end{document}

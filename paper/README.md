@@ -8,6 +8,9 @@ training of a paged byte-level language model. `main.pdf` is the compiled copy.
   marked `TODO verify bibliographic details` carry only first author, title, year and arXiv id.
 - `paper2-gpu-longcontext/`, `paper3-mxfp4-energy/`: companion working papers (GPU branch long
   context and context use; MXFP4 protocol and status). Both read `../refs.bib`.
+- `paper4-text-generation/`: working paper on text generation and cue use in the `honey-world` byte-level
+  model at 1,000 and 40,000 steps (no bibliography). Reads nothing from `data/`; sources are the run
+  records in the `honey-world` repository.
 - `data/`: exported held-out evaluation series (`anchors,heldout_bpb`) and 12-evaluation moving means
   (`anchors,mean_bpb`) for the two long runs and the 30-minute pilots.
 
